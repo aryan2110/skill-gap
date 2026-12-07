@@ -139,8 +139,15 @@ export default function AnalyzePage() {
   const [research, setResearch] = useState<SearchResearchResult | null>(null);
   const [recommendations, setRecommendations] = useState<CourseRecommendationResult | null>(null);
   const [savedReportId, setSavedReportId] = useState<string | null>(null);
+  const [researchError, setResearchError] = useState<string | null>(null);
+  const [retryingResearch, setRetryingResearch] = useState(false);
 
   const activeStageIndex = step === 1 ? 0 : step >= 5 ? 2 : 1;
+
+  function goToStep(nextStep: number) {
+    setError(null);
+    setStep(nextStep);
+  }
 
   useEffect(() => {
     async function initSessionAndProfile() {
@@ -238,6 +245,7 @@ export default function AnalyzePage() {
     inFlightRef.current = true;
     setBusy(true);
     setError(null);
+    setResearchError(null);
     // Clear any stale previous analysis state before executing a fresh run
     setComparison(null);
     setResearch(null);
@@ -348,6 +356,7 @@ export default function AnalyzePage() {
     inFlightRef.current = true;
     setBusy(true);
     setError(null);
+    setResearchError(null);
     // Clear any stale previous analysis state before executing a fresh run
     setComparison(null);
     setResearch(null);
@@ -397,7 +406,7 @@ export default function AnalyzePage() {
       if (!researchRes.ok) {
         const researchErrMsg =
           researchJson.error?.message ?? "PMKVY source research could not be completed.";
-        setError(researchErrMsg);
+        setResearchError(researchErrMsg);
         const now = new Date().toISOString();
         resolvedResearch = {
           schemaVersion: "source_fact_bundle.v1",
@@ -420,6 +429,7 @@ export default function AnalyzePage() {
           ],
         };
       } else {
+        setResearchError(null);
         resolvedResearch = researchJson.researchResult;
         resolvedRecs = researchJson.recommendationResult;
       }
@@ -450,12 +460,87 @@ export default function AnalyzePage() {
         throw new Error(saveErr?.error?.message ?? "Could not save analysis report.");
       }
 
+      setError(null);
       setStep(5);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Analysis failed.");
     } finally {
       inFlightRef.current = false;
       setBusy(false);
+    }
+  }
+
+  async function handleRetryCourseResearch() {
+    if (!targetRequirements || !comparison || !canonicalPreferredState || retryingResearch) return;
+    const preferredTrainingLocation = {
+      city: trimmedPreferredCity,
+      stateOrUT: canonicalPreferredState,
+    };
+    setRetryingResearch(true);
+    try {
+      const candidateEducationSummary = [
+        profile.profileSummary,
+        ...profile.education.map((e) =>
+          [e.qualification, e.field, e.institution, e.dates].filter(Boolean).join(" — "),
+        ),
+      ]
+        .filter(Boolean)
+        .join(" | ")
+        .slice(0, 750);
+
+      const researchRes = await fetch("/api/analysis/research", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          occupationId: selectedOccupation?.occupationId,
+          sectorId: selectedOccupation?.sectorId ?? selectedSectorId,
+          targetTitle: targetRequirements.targetTitle,
+          comparisonReport: comparison,
+          profile,
+          candidateEducationSummary,
+          preferredTrainingLocation,
+          locationPreference: `${preferredTrainingLocation.city}, ${preferredTrainingLocation.stateOrUT}`,
+        }),
+      });
+      const researchJson = await researchRes.json();
+      if (!researchRes.ok) {
+        setResearchError(
+          researchJson.error?.message ?? "PMKVY source research could not be completed.",
+        );
+        return;
+      }
+
+      const resolvedResearch: SearchResearchResult = researchJson.researchResult;
+      const resolvedRecs: CourseRecommendationResult = researchJson.recommendationResult;
+      setResearch(resolvedResearch);
+      setRecommendations(resolvedRecs);
+      setResearchError(null);
+
+      const saveRes = await fetch("/api/reports", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          candidateProfileId: savedProfileId ?? "session-profile",
+          profileRevision: savedRevision,
+          occupationId: selectedOccupation?.occupationId ?? null,
+          profileSnapshot: profile,
+          preferredTrainingLocation,
+          targetRequirements,
+          comparisonReport: comparison,
+          researchResult: resolvedResearch,
+          recommendationResult: resolvedRecs,
+        }),
+      });
+      if (saveRes.ok) {
+        const saveJson = await saveRes.json();
+        setSavedReportId(saveJson.report?.id ?? null);
+      }
+    } catch (err) {
+      setResearchError(
+        err instanceof Error ? err.message : "PMKVY source research could not be completed.",
+      );
+    } finally {
+      setRetryingResearch(false);
     }
   }
 
@@ -663,7 +748,7 @@ export default function AnalyzePage() {
                 <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--marg-border)] pt-5">
                   <button
                     type="button"
-                    onClick={() => setStep(2)}
+                    onClick={() => goToStep(2)}
                     className="text-xs font-medium text-[var(--marg-text-muted)] underline-offset-4 hover:text-[var(--marg-text)] hover:underline cursor-pointer"
                   >
                     Skip to manual profile entry
@@ -708,7 +793,7 @@ export default function AnalyzePage() {
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() => setStep(1)}
+                    onClick={() => goToStep(1)}
                     disabled={busy}
                   >
                     <ArrowLeft className="h-4 w-4" aria-hidden="true" />
@@ -905,7 +990,7 @@ export default function AnalyzePage() {
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() => setStep(2)}
+                    onClick={() => goToStep(2)}
                     disabled={busy}
                   >
                     <ArrowLeft className="h-4 w-4" aria-hidden="true" />
@@ -1056,7 +1141,7 @@ export default function AnalyzePage() {
                   <Button
                     type="button"
                     variant="outline"
-                    onClick={() => setStep(3)}
+                    onClick={() => goToStep(3)}
                     disabled={busy}
                   >
                     <ArrowLeft className="h-4 w-4" aria-hidden="true" />
@@ -1184,6 +1269,40 @@ export default function AnalyzePage() {
                     </p>
                   </div>
                 </div>
+
+                {researchError && (
+                  <Alert
+                    variant="warning"
+                    data-testid="research-partial-error"
+                    className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="space-y-0.5 text-xs">
+                      <p className="font-semibold">
+                        Your skill map is ready, but PMKVY course matching could not complete.
+                      </p>
+                      <p className="opacity-90">
+                        {researchError} No PMKVY courses were fabricated.
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={handleRetryCourseResearch}
+                      disabled={retryingResearch}
+                      className="shrink-0"
+                    >
+                      {retryingResearch ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                          <span>Retrying...</span>
+                        </>
+                      ) : (
+                        <span>Retry Course Matching</span>
+                      )}
+                    </Button>
+                  </Alert>
+                )}
 
                 {otherOfficialQualifications.length > 0 && (
                   <p className="text-xs text-[var(--marg-text-muted)]">

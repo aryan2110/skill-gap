@@ -335,6 +335,24 @@ Return CourseRecommendationResult JSON with exact keys:
       },
     });
   } catch (err) {
+    const errorCategory =
+      err instanceof GeminiApiError
+        ? err.code
+        : err instanceof z.ZodError
+          ? "VALIDATION_ERROR"
+          : err instanceof Error
+            ? err.name
+            : "UNKNOWN_ERROR";
+    const httpStatus =
+      err instanceof GeminiApiError ? err.statusCode : err instanceof z.ZodError ? 400 : 500;
+    console.error(
+      "[analysis/research] request failed",
+      JSON.stringify({
+        stage: "course_recommendations",
+        errorCategory,
+        httpStatus,
+      }),
+    );
     return apiErrorResponse(err);
   }
 }
