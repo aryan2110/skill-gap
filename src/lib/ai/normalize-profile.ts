@@ -1,3 +1,4 @@
+import { z } from "zod";
 import {
   CANDIDATE_PROFILE_SCHEMA_VERSION,
   CandidateProfileDraftSchema,
@@ -113,7 +114,13 @@ export function normalizeSkillProficiency(
  */
 export function normalizeAndValidateCandidateProfile(raw: unknown): CandidateProfileDraft {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new Error("AI output must be a JSON object.");
+    throw new z.ZodError([
+      {
+        code: "custom",
+        path: [],
+        message: "AI output must be a JSON object.",
+      },
+    ]);
   }
 
   const obj = { ...(raw as Record<string, unknown>) };

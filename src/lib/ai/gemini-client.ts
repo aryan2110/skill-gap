@@ -51,6 +51,15 @@ export class GeminiApiError extends Error {
   }
 }
 
+function extractProviderStatus(err: unknown): number | null {
+  if (err && typeof err === "object") {
+    const rec = err as Record<string, unknown>;
+    if (typeof rec.status === "number") return rec.status;
+    if (typeof rec.statusCode === "number") return rec.statusCode;
+  }
+  return null;
+}
+
 function classifyProviderError(
   err: unknown,
   context: "structured" | "grounded_search" | "url_context" = "structured",
@@ -58,10 +67,30 @@ function classifyProviderError(
   retryable503: boolean;
   mapped: GeminiApiError;
 } {
+  const errName = err instanceof Error ? err.name : "";
   const msg = err instanceof Error ? err.message : String(err);
   const lower = msg.toLowerCase();
+  const providerStatus = extractProviderStatus(err);
 
-  if (lower.includes("401") || lower.includes("403") || lower.includes("api_key_invalid") || lower.includes("permission_denied")) {
+  if (errName === "AbortError" || lower.includes("aborted") || lower.includes("timed out")) {
+    return {
+      retryable503: false,
+      mapped: new GeminiApiError(
+        "GEMINI_TIMEOUT",
+        "The AI request timed out. Please try again shortly.",
+        504,
+      ),
+    };
+  }
+
+  if (
+    providerStatus === 401 ||
+    providerStatus === 403 ||
+    lower.includes("401") ||
+    lower.includes("403") ||
+    lower.includes("api_key_invalid") ||
+    lower.includes("permission_denied")
+  ) {
     return {
       retryable503: false,
       mapped: new GeminiApiError(
@@ -72,7 +101,7 @@ function classifyProviderError(
     };
   }
 
-  if (lower.includes("404") || lower.includes("not_found")) {
+  if (providerStatus === 404 || lower.includes("404") || lower.includes("not_found")) {
     return {
       retryable503: false,
       mapped: new GeminiApiError(
@@ -83,7 +112,12 @@ function classifyProviderError(
     };
   }
 
-  if (lower.includes("429") || lower.includes("resource_exhausted") || lower.includes("quota")) {
+  if (
+    providerStatus === 429 ||
+    lower.includes("429") ||
+    lower.includes("resource_exhausted") ||
+    lower.includes("quota")
+  ) {
     if (context === "grounded_search") {
       return {
         retryable503: false,
@@ -105,6 +139,7 @@ function classifyProviderError(
   }
 
   if (
+    providerStatus === 400 ||
     lower.includes("400") ||
     lower.includes("invalid_argument") ||
     lower.includes("not supported") ||
@@ -120,7 +155,12 @@ function classifyProviderError(
     };
   }
 
-  if (lower.includes("503") || lower.includes("unavailable") || lower.includes("overloaded")) {
+  if (
+    providerStatus === 503 ||
+    lower.includes("503") ||
+    lower.includes("unavailable") ||
+    lower.includes("overloaded")
+  ) {
     return {
       retryable503: true,
       mapped: new GeminiApiError(
@@ -151,6 +191,7 @@ function logGeminiUsage(
       totalTokenCount?: number;
     };
     candidates?: Array<{
+      finishReason?: string;
       groundingMetadata?: {
         webSearchQueries?: string[];
         groundingChunks?: unknown[];
@@ -159,11 +200,13 @@ function logGeminiUsage(
   },
 ): void {
   const usage = response.usageMetadata;
-  const gm = response.candidates?.[0]?.groundingMetadata;
+  const candidate = response.candidates?.[0];
+  const gm = candidate?.groundingMetadata;
+  const finishReason = candidate?.finishReason ?? "unknown";
   const searchQueries = gm?.webSearchQueries?.filter(Boolean).length ?? 0;
   const chunkCount = gm?.groundingChunks?.length ?? 0;
   console.info(
-    `[gemini] op=${operation} model=${model} promptTokens=${usage?.promptTokenCount ?? 0} outputTokens=${usage?.candidatesTokenCount ?? 0} totalTokens=${usage?.totalTokenCount ?? 0} searchQueries=${searchQueries} groundingChunks=${chunkCount}`,
+    `[gemini] op=${operation} model=${model} finishReason=${finishReason} promptTokens=${usage?.promptTokenCount ?? 0} outputTokens=${usage?.candidatesTokenCount ?? 0} totalTokens=${usage?.totalTokenCount ?? 0} searchQueries=${searchQueries} groundingChunks=${chunkCount}`,
   );
 }
 
@@ -176,13 +219,16 @@ export async function generateStructuredJson<T>(options: {
   const { apiKey, model, timeoutMs } = requireGeminiConfig();
   const ai = new GoogleGenAI({ apiKey });
 
+  let response: Awaited<ReturnType<typeof ai.models.generateContent>> | undefined;
   let lastError: unknown;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  const maxAttempts = 2;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      const response = await ai.models.generateContent({
+      response = await ai.models.generateContent({
         model,
         contents: options.userPrompt,
         config: {
@@ -193,25 +239,28 @@ export async function generateStructuredJson<T>(options: {
           abortSignal: controller.signal,
         },
       });
-
-      logGeminiUsage("structured_json", model, response);
-      const rawText = response.text ?? "";
-      const parsed = JSON.parse(rawText);
-      return options.schema.parse(parsed);
+      break;
     } catch (err) {
       lastError = err;
-      if (err instanceof z.ZodError || err instanceof SyntaxError) {
-        // Do not blindly retry schema/JSON errors with extra quota calls
-        console.error("[gemini] structured JSON validation failed:", err.message);
-        throw new GeminiApiError(
-          "AI_OUTPUT_VALIDATION_FAILED",
-          "The AI response did not match the expected structure. Please try again.",
-          422,
-        );
-      }
-
       const classified = classifyProviderError(err, "structured");
-      if (classified.retryable503 && attempt === 0) {
+      const willRetry = classified.retryable503 && attempt === 0;
+      console.error(
+        "[gemini] structured_json provider error",
+        JSON.stringify({
+          stage: "gemini_api_call",
+          model,
+          attempt: attempt + 1,
+          maxAttempts,
+          errorCategory: classified.mapped.code,
+          httpStatus: classified.mapped.statusCode,
+          providerStatus: extractProviderStatus(err),
+          errorName: err instanceof Error ? err.name : typeof err,
+          retryable503: classified.retryable503,
+          willRetry,
+          geminiReturned: false,
+        }),
+      );
+      if (willRetry) {
         await new Promise((resolve) => setTimeout(resolve, 1500));
         continue;
       }
@@ -221,7 +270,63 @@ export async function generateStructuredJson<T>(options: {
     }
   }
 
-  throw classifyProviderError(lastError, "structured").mapped;
+  if (!response) {
+    throw classifyProviderError(lastError, "structured").mapped;
+  }
+
+  logGeminiUsage("structured_json", model, response);
+
+  let parsed: unknown;
+  try {
+    const rawText = response.text ?? "";
+    parsed = JSON.parse(rawText);
+  } catch (err) {
+    console.error(
+      "[gemini] structured_json parse error",
+      JSON.stringify({
+        stage: "response_json_parse",
+        model,
+        errorCategory: "AI_OUTPUT_VALIDATION_FAILED",
+        httpStatus: 422,
+        finishReason: response.candidates?.[0]?.finishReason ?? "unknown",
+        errorName: err instanceof Error ? err.name : typeof err,
+        geminiReturned: true,
+        validationPassed: false,
+      }),
+    );
+    throw new GeminiApiError(
+      "AI_OUTPUT_VALIDATION_FAILED",
+      "The AI response did not match the expected structure. Please try again.",
+      422,
+    );
+  }
+
+  try {
+    return options.schema.parse(parsed);
+  } catch (err) {
+    console.error(
+      "[gemini] structured_json validation failed",
+      JSON.stringify({
+        stage: "response_schema_validation",
+        model,
+        errorCategory: "AI_OUTPUT_VALIDATION_FAILED",
+        httpStatus: 422,
+        errorName: err instanceof Error ? err.name : typeof err,
+        issueCount: err instanceof z.ZodError ? err.issues.length : undefined,
+        issuePaths:
+          err instanceof z.ZodError
+            ? err.issues.slice(0, 5).map((i) => i.path.join(".") || "(root)")
+            : undefined,
+        geminiReturned: true,
+        validationPassed: false,
+      }),
+    );
+    throw new GeminiApiError(
+      "AI_OUTPUT_VALIDATION_FAILED",
+      "The AI response did not match the expected structure. Please try again.",
+      422,
+    );
+  }
 }
 
 export async function runGroundedSearch(options: {

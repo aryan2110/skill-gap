@@ -78,6 +78,9 @@ vi.mock("@/lib/ai/openai-search-client", async (importOriginal) => {
   };
 });
 
+import { getOrCreateSession } from "@/lib/auth/session";
+import { normalizeAndValidateCandidateProfile } from "@/lib/ai/normalize-profile";
+import { ZodError } from "zod";
 import {
   GeminiApiError,
   generateStructuredJson,
@@ -151,6 +154,117 @@ describe("API Route Integration Tests (Mocked AI & DB)", () => {
     const json = await res.json();
     expect(json.draft.skills[0].name).toBe("Python");
     expect(json.promptVersion).toBe("resume-profile.v2");
+  });
+
+  it("logs safe structured diagnostics on Gemini 503 and does not leak resume content", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(generateStructuredJson).mockRejectedValueOnce(
+      new GeminiApiError(
+        "GEMINI_SERVICE_UNAVAILABLE",
+        "The AI service is temporarily busy. Please try again shortly.",
+        503,
+      ),
+    );
+
+    const secretResumeMarker = "SECRET_RESUME_PII_DO_NOT_LOG_12345";
+    const req = new Request("http://localhost:3000/api/resume/extract", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        resumeText: `${secretResumeMarker}\nSkills: Python, SQL, Node.js, TypeScript`,
+        consentAccepted: true,
+      }),
+    });
+
+    const res = await extractResumePost(req);
+    expect(res.status).toBe(503);
+    const json = await res.json();
+    expect(json.error.code).toBe("GEMINI_SERVICE_UNAVAILABLE");
+
+    const logArgs = errorSpy.mock.calls.find((c) => c[0] === "[resume/extract] extraction failed");
+    expect(logArgs).toBeDefined();
+    const payloadStr = String(logArgs?.[1] ?? "");
+    expect(payloadStr).not.toContain(secretResumeMarker);
+    const parsed = JSON.parse(payloadStr) as Record<string, unknown>;
+    expect(parsed).toMatchObject({
+      stage: "gemini_extraction",
+      errorCategory: "GEMINI_SERVICE_UNAVAILABLE",
+      httpStatus: 503,
+      geminiReturned: false,
+      validationPassed: false,
+      mongoSessionPersisted: true,
+    });
+    errorSpy.mockRestore();
+  });
+
+  it("distinguishes Gemini response validation failure (422) from provider 503", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(generateStructuredJson).mockRejectedValueOnce(
+      new GeminiApiError(
+        "AI_OUTPUT_VALIDATION_FAILED",
+        "The AI response did not match the expected structure. Please try again.",
+        422,
+      ),
+    );
+
+    const req = new Request("http://localhost:3000/api/resume/extract", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        resumeText: "Fictional Candidate\nSkills: Python, SQL, Excel\nEducation: B.Sc.",
+        consentAccepted: true,
+      }),
+    });
+
+    const res = await extractResumePost(req);
+    expect(res.status).toBe(422);
+    const logArgs = errorSpy.mock.calls.find((c) => c[0] === "[resume/extract] extraction failed");
+    const parsed = JSON.parse(String(logArgs?.[1] ?? "{}")) as Record<string, unknown>;
+    expect(parsed).toMatchObject({
+      stage: "gemini_extraction",
+      errorCategory: "AI_OUTPUT_VALIDATION_FAILED",
+      httpStatus: 422,
+      geminiReturned: true,
+      validationPassed: false,
+      mongoSessionPersisted: true,
+    });
+    errorSpy.mockRestore();
+  });
+
+  it("distinguishes MongoDB session persistence failure (500) from Gemini 503", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const mongoErr = new Error("Could not connect to any servers in your MongoDB Atlas cluster.");
+    mongoErr.name = "MongooseServerSelectionError";
+    vi.mocked(getOrCreateSession).mockRejectedValueOnce(mongoErr);
+
+    const req = new Request("http://localhost:3000/api/resume/extract", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        resumeText: "Fictional Candidate\nSkills: Python, SQL, Excel\nEducation: B.Sc.",
+        consentAccepted: true,
+      }),
+    });
+
+    const res = await extractResumePost(req);
+    expect(res.status).toBe(500);
+    const json = await res.json();
+    expect(json.error.code).toBe("REQUEST_FAILED");
+    const logArgs = errorSpy.mock.calls.find((c) => c[0] === "[resume/extract] extraction failed");
+    const parsed = JSON.parse(String(logArgs?.[1] ?? "{}")) as Record<string, unknown>;
+    expect(parsed).toMatchObject({
+      stage: "session_persistence",
+      errorCategory: "MONGODB_MONGOOSESERVERSELECTIONERROR",
+      httpStatus: 500,
+      geminiReturned: false,
+      validationPassed: false,
+      mongoSessionPersisted: false,
+    });
+    errorSpy.mockRestore();
+  });
+
+  it("throws ZodError when normalizeAndValidateCandidateProfile receives non-object JSON", () => {
+    expect(() => normalizeAndValidateCandidateProfile(["not", "an", "object"])).toThrow(ZodError);
   });
 
   it("denies cross-session report access (returns 404 when not owned by session)", async () => {
