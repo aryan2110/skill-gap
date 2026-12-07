@@ -10,12 +10,18 @@ import {
 } from "@/lib/ai/gemini-client";
 import { RUNTIME_PROMPTS } from "@/lib/ai/prompts";
 import {
+  COURSE_RECOMMENDATION_RESPONSE_JSON_SCHEMA,
   CandidateProfileDraftSchema,
   ComparisonReportSchema,
   CourseRecommendationResultSchema,
   PreferredTrainingLocationSchema,
+  SOURCE_FACT_BUNDLE_RESPONSE_JSON_SCHEMA,
   SearchResearchResultSchema,
 } from "@/lib/ai/schemas";
+import {
+  RESEARCH_PROMPT_LIMITS,
+  buildCompactResearchPromptContext,
+} from "@/lib/ai/research-prompt-context";
 import {
   buildGeneralLearningGuidanceFromGaps,
   buildResearchBundleFromCatalogueCourses,
@@ -104,7 +110,7 @@ export async function POST(req: Request) {
       sectorId: body.sectorId ?? occupation?.sectorId ?? null,
       comparisonReport: body.comparisonReport,
       profile: body.profile ?? null,
-      maxCandidates: 8,
+      maxCandidates: RESEARCH_PROMPT_LIMITS.maxCandidatesForPrompt,
     });
 
     if (filtered.candidates.length > 0 && cappedUrls.length === 0) {
@@ -129,56 +135,28 @@ export async function POST(req: Request) {
         );
       }
 
-      const eligibilitySummaryForPrompt = filtered.candidates.map((c) => ({
-        sourceRecordId: c.courseId,
-        courseTitle: c.courseTitle,
-        pmkvyAssociationStatus: c.pmkvyAssociationStatus,
-        deterministicEligibility: eligibilityByRecordId.get(c.courseId),
-      }));
+      // Project only essential gap & candidate fields into the Gemini prompt while preserving
+      // full provenance & verification metadata in `researchResult` on the server.
+      const compactContext = buildCompactResearchPromptContext({
+        gaps,
+        records: researchResult.records,
+        eligibilityByRecordId,
+      });
 
       // Operation 3: ONE structured Gemini call to evaluate & rank 0–3 PMKVY courses + optional NQR-only qualifications
       const rawRecs = await generateStructuredJson({
         systemInstruction: RUNTIME_PROMPTS.COURSE_RECOMMENDATIONS.systemInstruction,
         userPrompt: `Target occupation: ${occupation?.jobRoleName ?? body.targetTitle} (${occupation?.sectorName ?? "unspecified sector"})
-Candidate education & background: ${body.candidateEducationSummary || "Not specified"}
-Candidate skill gaps (not_evidenced / partially_evidenced / needs_review):
-${JSON.stringify(gaps)}
+Candidate background: ${body.candidateEducationSummary || "Not specified"}
+Skill gaps to address:
+${JSON.stringify(compactContext.gaps)}
 
-Deterministic eligibility assessment per candidate record:
-${JSON.stringify(eligibilitySummaryForPrompt)}
+Shortlisted verified candidates (put ONLY records with pmkvyAssociationState === "supported" in "recommendations" [0-3], and optionally records with pmkvyAssociationState !== "supported" in "otherOfficialQualifications" [0-3]; never upgrade PMKVY status):
+${JSON.stringify(compactContext.candidates)}
 
-Shortlisted OFFICIALLY VERIFIED catalogue candidates (select 0 to 3 PMKVY-verified courses into "recommendations" ONLY where pmkvyAssociation.state === "supported", and optionally up to 3 NQR-only qualifications into "otherOfficialQualifications" where pmkvyAssociation.state !== "supported"):
-${JSON.stringify(researchResult.records)}
-
-Return CourseRecommendationResult JSON with exact keys:
-{
-  "schemaVersion": "course_recommendations.v1",
-  "recommendations": [
-    {
-      "sourceRecordId": string (MUST match a supplied sourceRecordId with pmkvyAssociation.state === "supported"),
-      "recommendationType": "pmkvy_association_confirmed",
-      "gapCoverage": [{ "requirementId": string, "requirementName": string, "curriculumModuleTitle": string | null, "nosReference": string | null, "coverage": "direct" | "partial" | "not_established", "reason": string }],
-      "whyRecommended": string (concise, student-facing second person, <= 650 chars),
-      "eligibilityStatus": "meets" | "does_not_meet" | "cannot_determine",
-      "eligibilityAssessment": string (concise, <= 380 chars),
-      "limitations": string[]
-    }
-  ],
-  "otherOfficialQualifications": [
-    {
-      "sourceRecordId": string (MUST match a supplied sourceRecordId with pmkvyAssociation.state !== "supported"),
-      "recommendationType": "official_qualification_only",
-      "gapCoverage": [{ "requirementId": string, "requirementName": string, "curriculumModuleTitle": string | null, "nosReference": string | null, "coverage": "direct" | "partial" | "not_established", "reason": string }],
-      "whyRecommended": string (concise, <= 650 chars),
-      "eligibilityStatus": "meets" | "does_not_meet" | "cannot_determine",
-      "eligibilityAssessment": string (concise, <= 380 chars),
-      "limitations": string[]
-    }
-  ],
-  "noMatchReason": string | null,
-  "overallLimitations": string[]
-}`,
+Return CourseRecommendationResult JSON matching the configured schema. Keep whyRecommended <= 650 chars and eligibilityAssessment <= 380 chars in concise second person.`,
         schema: CourseRecommendationResultSchema,
+        responseJsonSchema: COURSE_RECOMMENDATION_RESPONSE_JSON_SCHEMA,
       });
 
       const recommendationResult = validateAndDowngradeRecommendations(rawRecs, researchResult, {
@@ -279,6 +257,7 @@ Return CourseRecommendationResult JSON with exact keys:
           systemInstruction: RUNTIME_PROMPTS.SOURCE_FACT_EXTRACTION.systemInstruction,
           userPrompt: `Retrieved sources:\n${JSON.stringify(grounded.sources)}\n\nGrounded search & URL context notes:\n${grounded.text}\n\nExtract SearchResearchResult JSON. Only use sourceRefIds from the provided sources.`,
           schema: SearchResearchResultSchema,
+          responseJsonSchema: SOURCE_FACT_BUNDLE_RESPONSE_JSON_SCHEMA,
         });
 
         return validateAndSanitizeResearchBundle(
@@ -344,10 +323,16 @@ Return CourseRecommendationResult JSON with exact keys:
       });
     }
 
+    const compactContext = buildCompactResearchPromptContext({
+      gaps,
+      records: researchResult.records,
+    });
+
     const rawRecs = await generateStructuredJson({
       systemInstruction: RUNTIME_PROMPTS.COURSE_RECOMMENDATIONS.systemInstruction,
-      userPrompt: `User skill gaps:\n${JSON.stringify(gaps)}\n\nVerified SourceFactBundle (select 0 to 3 verified PMKVY matches ONLY from these sourceRecordIds):\n${JSON.stringify(researchResult.records)}\n\nReturn CourseRecommendationResult JSON.`,
+      userPrompt: `User skill gaps:\n${JSON.stringify(compactContext.gaps)}\n\nVerified candidates (select 0 to 3 verified PMKVY matches ONLY where pmkvyAssociationState === "supported"):\n${JSON.stringify(compactContext.candidates)}\n\nReturn CourseRecommendationResult JSON matching the configured schema.`,
       schema: CourseRecommendationResultSchema,
+      responseJsonSchema: COURSE_RECOMMENDATION_RESPONSE_JSON_SCHEMA,
     });
 
     const recommendationResult = validateAndDowngradeRecommendations(rawRecs, researchResult, {

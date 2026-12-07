@@ -3,6 +3,7 @@ import { z } from "zod";
 import { getOrCreateSession } from "@/lib/auth/session";
 import { generateStructuredJson } from "@/lib/ai/gemini-client";
 import { RUNTIME_PROMPTS } from "@/lib/ai/prompts";
+import { TARGET_REQUIREMENTS_RESPONSE_JSON_SCHEMA } from "@/lib/ai/schemas";
 import { normalizeAndValidateTargetRequirements } from "@/lib/ai/normalize-target";
 import { apiErrorResponse } from "@/lib/validation/api-response";
 
@@ -30,6 +31,7 @@ export async function POST(req: Request) {
       systemInstruction: prompt.systemInstruction,
       userPrompt: `Optional title: ${body.title ?? "Not specified"}\n\nJob Description:\n${body.jobDescriptionText}\n\nReturn TargetRequirements JSON with exact keys: targetTitle, targetSummary, mode ("job_description"), sourceBasis ("pasted_job_description"), requirements ([{ requirementId, name, category, importance: "required"|"preferred"|"unclear", description, evidenceExcerpt }]), optionalGeneralSuggestions, warnings.`,
       schema: normalizedSchema,
+      responseJsonSchema: TARGET_REQUIREMENTS_RESPONSE_JSON_SCHEMA,
     });
 
     return NextResponse.json({

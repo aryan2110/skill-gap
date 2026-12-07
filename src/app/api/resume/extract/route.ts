@@ -4,6 +4,7 @@ import { getOrCreateSession } from "@/lib/auth/session";
 import { GeminiApiError, generateStructuredJson } from "@/lib/ai/gemini-client";
 import { normalizeAndValidateCandidateProfile } from "@/lib/ai/normalize-profile";
 import { RUNTIME_PROMPTS } from "@/lib/ai/prompts";
+import { RESUME_PROFILE_RESPONSE_JSON_SCHEMA } from "@/lib/ai/schemas";
 import { ConfigMissingError } from "@/lib/env";
 import { apiErrorResponse } from "@/lib/validation/api-response";
 import { checkRateLimit } from "@/lib/validation/rate-limit";
@@ -98,6 +99,7 @@ export async function POST(req: Request) {
       systemInstruction: prompt.systemInstruction,
       userPrompt: `Extract a structured CandidateProfileDraft JSON from the following resume text:\n\n${body.resumeText}`,
       schema: NormalizedProfileSchema,
+      responseJsonSchema: RESUME_PROFILE_RESPONSE_JSON_SCHEMA,
     });
     geminiReturned = true;
     validationPassed = true;

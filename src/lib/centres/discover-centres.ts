@@ -3,6 +3,7 @@ import {
   inspectUrlsWithContext,
 } from "@/lib/ai/gemini-client";
 import { RUNTIME_PROMPTS } from "@/lib/ai/prompts";
+import { RAW_CENTRE_EXTRACTION_RESPONSE_JSON_SCHEMA } from "@/lib/ai/schemas";
 import { getServerEnv } from "@/lib/env";
 import {
   runCentreDiscoverySearch,
@@ -402,6 +403,7 @@ Return JSON matching:
   "extractionNotes": string[]
 }`,
       schema: RawCentreExtractionBundleSchema,
+      responseJsonSchema: RAW_CENTRE_EXTRACTION_RESPONSE_JSON_SCHEMA,
       maxOutputTokens: 4096,
     });
 

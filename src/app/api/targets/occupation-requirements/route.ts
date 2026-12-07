@@ -7,6 +7,7 @@ import { normalizeAndValidateTargetRequirements } from "@/lib/ai/normalize-targe
 import {
   OccupationCandidateOptionSchema,
   SourceRefSchema,
+  TARGET_REQUIREMENTS_RESPONSE_JSON_SCHEMA,
 } from "@/lib/ai/schemas";
 import { apiErrorResponse } from "@/lib/validation/api-response";
 
@@ -34,6 +35,7 @@ export async function POST(req: Request) {
       systemInstruction: prompt.systemInstruction,
       userPrompt: `Normalize this selected occupation into TargetRequirements JSON (mode: "occupation") with exact keys: targetTitle, targetSummary, mode, sourceBasis, qualificationCode, nsqfLevel, awardingBody, requirements ([{ requirementId, name, category, importance, description, evidenceExcerpt, sourceRefIds }]), optionalGeneralSuggestions, warnings.\n\nSelected option:\n${JSON.stringify(body.option)}\n\nAvailable sources:\n${JSON.stringify(body.sources)}`,
       schema: normalizedSchema,
+      responseJsonSchema: TARGET_REQUIREMENTS_RESPONSE_JSON_SCHEMA,
     });
 
     return NextResponse.json({

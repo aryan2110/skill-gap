@@ -62,6 +62,12 @@ vi.mock("@google/genai", () => ({
       generateContent: generateContentMock,
     },
   })),
+  ThinkingLevel: {
+    MINIMAL: "MINIMAL",
+    LOW: "LOW",
+    MEDIUM: "MEDIUM",
+    HIGH: "HIGH",
+  },
 }));
 
 import {
@@ -69,6 +75,7 @@ import {
   resetGeminiFailoverStateForTest,
   setGeminiRuntimeDepsForTest,
 } from "@/lib/ai/gemini-client";
+import { RESUME_PROFILE_RESPONSE_JSON_SCHEMA } from "@/lib/ai/schemas";
 import { SESSION_COOKIE_NAME } from "@/lib/auth/session";
 import { POST as extractResumePost } from "@/app/api/resume/extract/route";
 
@@ -247,9 +254,11 @@ describe("Resume Extraction Anonymous Session Reuse & Failover Regression Tests"
     expect(profileCreateMock).not.toHaveBeenCalled();
     expect(profileFindOneAndUpdateMock).not.toHaveBeenCalled();
 
-    // Verify fallback model was used on recovery
+    // Verify fallback model, provider-side responseJsonSchema, and MINIMAL thinking were used on recovery
     const lastCall = generateContentMock.mock.calls.at(-1)?.[0];
     expect(lastCall?.model).toBe(DEFAULT_GEMINI_FALLBACK_MODEL);
+    expect(lastCall?.config?.responseJsonSchema).toEqual(RESUME_PROFILE_RESPONSE_JSON_SCHEMA);
+    expect(lastCall?.config?.thinkingConfig).toEqual({ thinkingLevel: "MINIMAL" });
 
     // Ensure no API key or resume PII leaked into logs
     const combinedLogs = [...errorSpy.mock.calls.flat(), ...infoSpy.mock.calls.flat()]

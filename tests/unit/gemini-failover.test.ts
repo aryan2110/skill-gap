@@ -9,23 +9,41 @@ vi.mock("@google/genai", () => ({
       generateContent: generateContentMock,
     },
   })),
+  ThinkingLevel: {
+    THINKING_LEVEL_UNSPECIFIED: "THINKING_LEVEL_UNSPECIFIED",
+    MINIMAL: "MINIMAL",
+    LOW: "LOW",
+    MEDIUM: "MEDIUM",
+    HIGH: "HIGH",
+  },
 }));
 
 import {
   DEFAULT_GEMINI_FALLBACK_MODEL,
+  FALLBACK_THINKING_LEVEL,
   GEMINI_FAILOVER_POLICY,
   GeminiApiError,
   VERIFIED_GEMINI_FALLBACK_ALLOWLIST,
   computeBackoffWithJitterMs,
   extractProviderRetryDelayMs,
   generateStructuredJson,
+  getModelThinkingConfig,
   resetGeminiFailoverStateForTest,
   resolveValidatedFallbackModel,
   setGeminiRuntimeDepsForTest,
 } from "@/lib/ai/gemini-client";
 import { normalizeAndValidateCandidateProfile } from "@/lib/ai/normalize-profile";
 import { normalizeAndValidateTargetRequirements } from "@/lib/ai/normalize-target";
-import { OccupationDiscoveryResultSchema } from "@/lib/ai/schemas";
+import {
+  COMPARISON_REPORT_RESPONSE_JSON_SCHEMA,
+  COURSE_RECOMMENDATION_RESPONSE_JSON_SCHEMA,
+  OCCUPATION_DISCOVERY_RESPONSE_JSON_SCHEMA,
+  OccupationDiscoveryResultSchema,
+  RAW_CENTRE_EXTRACTION_RESPONSE_JSON_SCHEMA,
+  RESUME_PROFILE_RESPONSE_JSON_SCHEMA,
+  SOURCE_FACT_BUNDLE_RESPONSE_JSON_SCHEMA,
+  TARGET_REQUIREMENTS_RESPONSE_JSON_SCHEMA,
+} from "@/lib/ai/schemas";
 import { apiErrorResponse } from "@/lib/validation/api-response";
 
 const SimpleProfileSchema = z.object({
@@ -254,10 +272,20 @@ describe("Gemini Structured JSON Controlled Failover & Retry Policy", () => {
     });
     expect(generateContentMock).toHaveBeenCalledTimes(3);
 
-    // B. Malformed JSON from primary does not retry or fall back
+    // B. Malformed JSON from primary allows at most ONE bounded regeneration attempt, then fails 422 without falling back
     generateContentMock.mockReset();
     resetGeminiFailoverStateForTest();
-    generateContentMock.mockResolvedValueOnce(makeJsonResponse("{ invalid json"));
+    setGeminiRuntimeDepsForTest({
+      now: () => fakeNow,
+      random: () => 0.5,
+      sleep: async (ms: number) => {
+        sleeps.push(ms);
+        fakeNow += ms;
+      },
+    });
+    generateContentMock
+      .mockResolvedValueOnce(makeJsonResponse("{ invalid json"))
+      .mockResolvedValueOnce(makeJsonResponse("{ still invalid json"));
 
     await expect(
       generateStructuredJson({
@@ -270,7 +298,10 @@ describe("Gemini Structured JSON Controlled Failover & Retry Policy", () => {
       code: "AI_OUTPUT_VALIDATION_FAILED",
       statusCode: 422,
     });
-    expect(generateContentMock).toHaveBeenCalledTimes(1);
+    expect(generateContentMock).toHaveBeenCalledTimes(2);
+    expect(generateContentMock.mock.calls.every((c) => c[0].model === "gemini-3.5-flash-lite")).toBe(
+      true,
+    );
   });
 
   it("6. does not retry or fall back on HTTP 401 authentication error", async () => {
@@ -643,5 +674,141 @@ describe("Gemini Structured JSON Controlled Failover & Retry Policy", () => {
     expect(computeBackoffWithJitterMs(0, null, 8000)).toBe(1250);
     expect(computeBackoffWithJitterMs(0, 3500, 8000)).toBe(3500);
     expect(computeBackoffWithJitterMs(0, 20000, 8000)).toBe(8000);
+  });
+
+  it("transmits provider-side responseJsonSchema and configures MINIMAL thinking on fallback only", async () => {
+    const simpleJsonSchema = {
+      type: "object",
+      properties: {
+        profileSummary: { type: "string" },
+        skills: { type: "array", items: { type: "string" } },
+      },
+      required: ["profileSummary", "skills"],
+      additionalProperties: false,
+    };
+
+    generateContentMock
+      .mockRejectedValueOnce(makeProviderError(503, "503 UNAVAILABLE"))
+      .mockRejectedValueOnce(makeProviderError(503, "503 UNAVAILABLE"))
+      .mockResolvedValueOnce(
+        makeJsonResponse({ profileSummary: "Fallback with minimal thinking", skills: ["Python"] }),
+      );
+
+    const result = await generateStructuredJson({
+      systemInstruction: "Extract profile",
+      userPrompt: "Skills: Python",
+      schema: SimpleProfileSchema,
+      responseJsonSchema: simpleJsonSchema,
+    });
+
+    expect(result.profileSummary).toBe("Fallback with minimal thinking");
+    expect(generateContentMock).toHaveBeenCalledTimes(3);
+
+    const primaryCall1 = generateContentMock.mock.calls[0]?.[0];
+    const primaryCall2 = generateContentMock.mock.calls[1]?.[0];
+    const fallbackCall = generateContentMock.mock.calls[2]?.[0];
+
+    // Primary preserves existing configuration (no thinkingConfig override) and transmits responseJsonSchema
+    expect(primaryCall1.config.responseMimeType).toBe("application/json");
+    expect(primaryCall1.config.responseJsonSchema).toEqual(simpleJsonSchema);
+    expect(primaryCall1.config.thinkingConfig).toBeUndefined();
+    expect(primaryCall2.config.responseJsonSchema).toEqual(simpleJsonSchema);
+    expect(primaryCall2.config.thinkingConfig).toBeUndefined();
+
+    // Verified fallback transmits exact same responseJsonSchema AND sets thinkingLevel MINIMAL
+    expect(fallbackCall.model).toBe(DEFAULT_GEMINI_FALLBACK_MODEL);
+    expect(fallbackCall.config.responseMimeType).toBe("application/json");
+    expect(fallbackCall.config.responseJsonSchema).toEqual(simpleJsonSchema);
+    expect(fallbackCall.config.thinkingConfig).toEqual({ thinkingLevel: FALLBACK_THINKING_LEVEL });
+    expect(getModelThinkingConfig("gemini-3.5-flash-lite", false)).toBeUndefined();
+    expect(getModelThinkingConfig("gemini-3.6-flash", true)).toEqual({ thinkingLevel: "MINIMAL" });
+
+    // All exported caller schemas use only supported Gemini JSON Schema keywords
+    const allSchemas = [
+      RESUME_PROFILE_RESPONSE_JSON_SCHEMA,
+      TARGET_REQUIREMENTS_RESPONSE_JSON_SCHEMA,
+      OCCUPATION_DISCOVERY_RESPONSE_JSON_SCHEMA,
+      COMPARISON_REPORT_RESPONSE_JSON_SCHEMA,
+      COURSE_RECOMMENDATION_RESPONSE_JSON_SCHEMA,
+      SOURCE_FACT_BUNDLE_RESPONSE_JSON_SCHEMA,
+      RAW_CENTRE_EXTRACTION_RESPONSE_JSON_SCHEMA,
+    ];
+    for (const s of allSchemas) {
+      expect(s.type).toBe("object");
+      expect(s.properties).toBeDefined();
+      expect(s.required).toBeDefined();
+    }
+  });
+
+  it("recovers from a single JSON SyntaxError via one bounded regeneration without repairing malformed text or retrying Zod failures", async () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const simpleJsonSchema = {
+      type: "object",
+      properties: {
+        profileSummary: { type: "string" },
+        skills: { type: "array", items: { type: "string" } },
+      },
+      required: ["profileSummary", "skills"],
+    };
+
+    const secretMarker = "SECRET_UNLOGGED_RAW_JSON_SNIPPET_999";
+
+    // A. Single SyntaxError followed by valid regenerated JSON -> succeeds
+    generateContentMock
+      .mockResolvedValueOnce(makeJsonResponse(`{"profileSummary":"${secretMarker}`, "STOP"))
+      .mockResolvedValueOnce(
+        makeJsonResponse({ profileSummary: "Clean regenerated profile", skills: ["SQL"] }, "STOP"),
+      );
+
+    const recovered = await generateStructuredJson({
+      systemInstruction: "Extract profile",
+      userPrompt: "Skills: SQL",
+      schema: SimpleProfileSchema,
+      responseJsonSchema: simpleJsonSchema,
+    });
+
+    expect(recovered).toEqual({ profileSummary: "Clean regenerated profile", skills: ["SQL"] });
+    expect(generateContentMock).toHaveBeenCalledTimes(2);
+    expect(generateContentMock.mock.calls[1]?.[0]?.model).toBe("gemini-3.5-flash-lite");
+    expect(generateContentMock.mock.calls[1]?.[0]?.config?.responseJsonSchema).toEqual(
+      simpleJsonSchema,
+    );
+
+    // Raw response snippet must NEVER appear in logs
+    const parseLogs = errorSpy.mock.calls.flat().map(String).join("\n");
+    expect(parseLogs).not.toContain(secretMarker);
+    expect(parseLogs).toContain('"willRecoverJson":true');
+    expect(parseLogs).toContain('"geminiReturned":true');
+
+    // B. Semantic Zod validation failure on valid JSON -> ZERO retries
+    generateContentMock.mockReset();
+    generateContentMock.mockResolvedValueOnce(
+      makeJsonResponse({ profileSummary: "", skills: [] }),
+    );
+    await expect(
+      generateStructuredJson({
+        systemInstruction: "Extract profile",
+        userPrompt: "Skills: SQL",
+        schema: SimpleProfileSchema,
+        responseJsonSchema: simpleJsonSchema,
+      }),
+    ).rejects.toMatchObject({ code: "AI_OUTPUT_VALIDATION_FAILED", statusCode: 422 });
+    expect(generateContentMock).toHaveBeenCalledTimes(1);
+
+    // C. Provider 503 during JSON recovery is clearly distinguished from 422 parse failure
+    generateContentMock.mockReset();
+    generateContentMock
+      .mockResolvedValueOnce(makeJsonResponse("{ truncated json", "STOP"))
+      .mockRejectedValueOnce(makeProviderError(503, "503 UNAVAILABLE"));
+
+    await expect(
+      generateStructuredJson({
+        systemInstruction: "Extract profile",
+        userPrompt: "Skills: SQL",
+        schema: SimpleProfileSchema,
+        responseJsonSchema: simpleJsonSchema,
+      }),
+    ).rejects.toMatchObject({ code: "GEMINI_SERVICE_UNAVAILABLE", statusCode: 503 });
+    expect(generateContentMock).toHaveBeenCalledTimes(2);
   });
 });

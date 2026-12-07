@@ -8,7 +8,10 @@ import {
   runGroundedSearch,
 } from "@/lib/ai/gemini-client";
 import { RUNTIME_PROMPTS } from "@/lib/ai/prompts";
-import { OccupationDiscoveryResultSchema } from "@/lib/ai/schemas";
+import {
+  OCCUPATION_DISCOVERY_RESPONSE_JSON_SCHEMA,
+  OccupationDiscoveryResultSchema,
+} from "@/lib/ai/schemas";
 import {
   normalizeCacheKey,
   validateAndCapSourceUrls,
@@ -72,6 +75,7 @@ export async function POST(req: Request) {
         systemInstruction: prompt.systemInstruction,
         userPrompt: `Query: "${query}"\n\nRetrieved sources:\n${JSON.stringify(grounded.sources)}\n\nSearch synthesis:\n${grounded.text}\n\nReturn OccupationDiscoveryResult JSON. Only cite sourceRefIds from the provided sources.`,
         schema: OccupationDiscoveryResultSchema,
+        responseJsonSchema: OCCUPATION_DISCOVERY_RESPONSE_JSON_SCHEMA,
       });
 
       const validIds = new Set(grounded.sources.map((s) => s.sourceRefId));

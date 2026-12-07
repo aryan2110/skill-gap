@@ -5,6 +5,7 @@ import { generateStructuredJson } from "@/lib/ai/gemini-client";
 import { RUNTIME_PROMPTS } from "@/lib/ai/prompts";
 import {
   assertNoScoreFields,
+  COMPARISON_REPORT_RESPONSE_JSON_SCHEMA,
   COMPARISON_REPORT_SCHEMA_VERSION,
   CandidateProfileDraftSchema,
   ComparisonReportSchema,
@@ -256,6 +257,7 @@ ${JSON.stringify(profile)}
 TargetRequirements:
 ${JSON.stringify(targetRequirements)}`,
       schema: normalizedSchema,
+      responseJsonSchema: COMPARISON_REPORT_RESPONSE_JSON_SCHEMA,
       maxOutputTokens: 4096,
     });
 

@@ -1,4 +1,4 @@
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, type GenerateContentConfig } from "@google/genai";
 import { z } from "zod";
 import { getServerEnv, requireGeminiConfig } from "@/lib/env";
 import type { SourceRef } from "@/lib/ai/schemas";
@@ -56,11 +56,14 @@ async function resolveGroundingRedirectUrl(uri: string): Promise<string> {
  */
 export const VERIFIED_GEMINI_FALLBACK_ALLOWLIST = ["gemini-3.6-flash"] as const;
 export const DEFAULT_GEMINI_FALLBACK_MODEL = "gemini-3.6-flash" as const;
+export const FALLBACK_THINKING_LEVEL: ThinkingLevel =
+  ThinkingLevel?.MINIMAL ?? ("MINIMAL" as ThinkingLevel);
 
 export const GEMINI_FAILOVER_POLICY = {
   maxPrimaryAttempts: 2,
   maxFallbackAttempts: 1,
   maxTotalAttempts: 3,
+  maxJsonSyntaxRetries: 1,
   baseBackoffMs: 1_000,
   maxJitterMs: 500,
   maxRetryDelayMs: 8_000,
@@ -73,6 +76,16 @@ export const GEMINI_FAILOVER_POLICY = {
   overloadWindowMs: 30_000,
   overloadCooldownMs: 15_000,
 } as const;
+
+export function getModelThinkingConfig(
+  targetModel: string,
+  isFallbackAttempt: boolean,
+): GenerateContentConfig["thinkingConfig"] | undefined {
+  if (isFallbackAttempt && targetModel === DEFAULT_GEMINI_FALLBACK_MODEL) {
+    return { thinkingLevel: FALLBACK_THINKING_LEVEL };
+  }
+  return undefined;
+}
 
 interface GeminiRuntimeDeps {
   sleep: (ms: number) => Promise<void>;
@@ -614,6 +627,7 @@ function logGeminiUsage(
     usageMetadata?: {
       promptTokenCount?: number;
       candidatesTokenCount?: number;
+      thoughtsTokenCount?: number;
       totalTokenCount?: number;
     };
     candidates?: Array<{
@@ -628,6 +642,8 @@ function logGeminiUsage(
     primaryModel?: string;
     selectedFallback?: string | null;
     retryCount?: number;
+    thinkingLevel?: string;
+    hasResponseJsonSchema?: boolean;
   },
 ): void {
   const usage = response.usageMetadata;
@@ -642,8 +658,19 @@ function logGeminiUsage(
       : meta
         ? ` retryCount=${meta.retryCount ?? 0}`
         : "";
+  const extraSuffix = meta
+    ? `${meta.thinkingLevel ? ` thinkingLevel=${meta.thinkingLevel}` : ""}${
+        meta.hasResponseJsonSchema !== undefined
+          ? ` schemaMode=${meta.hasResponseJsonSchema ? "provider_json_schema" : "mime_only"}`
+          : ""
+      }`
+    : "";
+  const thoughtsSuffix =
+    typeof usage?.thoughtsTokenCount === "number"
+      ? ` thoughtsTokens=${usage.thoughtsTokenCount}`
+      : "";
   console.info(
-    `[gemini] op=${operation} model=${model}${fallbackSuffix} finishReason=${finishReason} promptTokens=${usage?.promptTokenCount ?? 0} outputTokens=${usage?.candidatesTokenCount ?? 0} totalTokens=${usage?.totalTokenCount ?? 0} searchQueries=${searchQueries} groundingChunks=${chunkCount}`,
+    `[gemini] op=${operation} model=${model}${fallbackSuffix}${extraSuffix} finishReason=${finishReason} promptTokens=${usage?.promptTokenCount ?? 0} outputTokens=${usage?.candidatesTokenCount ?? 0}${thoughtsSuffix} totalTokens=${usage?.totalTokenCount ?? 0} searchQueries=${searchQueries} groundingChunks=${chunkCount}`,
   );
 }
 
@@ -651,6 +678,7 @@ export async function generateStructuredJson<T>(options: {
   systemInstruction: string;
   userPrompt: string;
   schema: z.ZodType<T, z.ZodTypeDef, unknown>;
+  responseJsonSchema?: Record<string, unknown>;
   maxOutputTokens?: number;
 }): Promise<T> {
   const { apiKey, model: primaryModel, fallbackModel: configuredFallback, timeoutMs } =
@@ -709,20 +737,31 @@ export async function generateStructuredJson<T>(options: {
     );
   }
 
-  const runSingleAttempt = async (targetModel: string, attemptTimeoutMs: number) => {
+  const hasResponseJsonSchema = Boolean(options.responseJsonSchema);
+
+  const runSingleAttempt = async (
+    targetModel: string,
+    attemptTimeoutMs: number,
+    isFallbackAttempt: boolean,
+  ) => {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), attemptTimeoutMs);
+    const thinkingConfig = getModelThinkingConfig(targetModel, isFallbackAttempt);
+    const config: GenerateContentConfig = {
+      systemInstruction: options.systemInstruction,
+      responseMimeType: "application/json",
+      ...(options.responseJsonSchema ? { responseJsonSchema: options.responseJsonSchema } : {}),
+      ...(thinkingConfig ? { thinkingConfig } : {}),
+      maxOutputTokens: options.maxOutputTokens ?? 4096,
+      temperature: 0.1,
+      abortSignal: controller.signal,
+    };
+
     try {
       return await ai.models.generateContent({
         model: targetModel,
         contents: options.userPrompt,
-        config: {
-          systemInstruction: options.systemInstruction,
-          responseMimeType: "application/json",
-          maxOutputTokens: options.maxOutputTokens ?? 4096,
-          temperature: 0.1,
-          abortSignal: controller.signal,
-        },
+        config,
       });
     } finally {
       clearTimeout(timer);
@@ -759,7 +798,7 @@ export async function generateStructuredJson<T>(options: {
       totalAttempts += 1;
 
       try {
-        response = await runSingleAttempt(primaryModel, attemptTimeoutMs);
+        response = await runSingleAttempt(primaryModel, attemptTimeoutMs, false);
         usedModel = primaryModel;
         recordModelSuccess(primaryModel);
         break;
@@ -868,6 +907,7 @@ export async function generateStructuredJson<T>(options: {
       selectedFallback = fallbackModel;
       totalAttempts += 1;
 
+      const fallbackThinking = getModelThinkingConfig(fallbackModel, true);
       console.info(
         "[gemini] structured_json fallback selected",
         JSON.stringify({
@@ -876,6 +916,8 @@ export async function generateStructuredJson<T>(options: {
           primaryModel,
           selectedFallback: fallbackModel,
           isFallbackAttempt: true,
+          thinkingLevel: fallbackThinking?.thinkingLevel ?? "default",
+          hasResponseJsonSchema,
           attempt: 1,
           totalAttempt: totalAttempts,
           retryCount,
@@ -885,7 +927,7 @@ export async function generateStructuredJson<T>(options: {
 
       try {
         const attemptTimeoutMs = Math.min(timeoutMs, remainingForFallback);
-        response = await runSingleAttempt(fallbackModel, attemptTimeoutMs);
+        response = await runSingleAttempt(fallbackModel, attemptTimeoutMs, true);
         usedModel = fallbackModel;
         recordModelSuccess(fallbackModel);
       } catch (err) {
@@ -939,39 +981,102 @@ export async function generateStructuredJson<T>(options: {
     );
   }
 
-  logGeminiUsage("structured_json", usedModel, response, {
-    primaryModel,
-    selectedFallback,
-    retryCount,
-  });
+  const usedFallback = selectedFallback !== null;
+  const activeThinkingLevel =
+    getModelThinkingConfig(usedModel, usedFallback)?.thinkingLevel ?? "default";
 
   let parsed: unknown;
-  try {
+  let jsonRecoveryAttempts = 0;
+
+  while (true) {
+    logGeminiUsage("structured_json", usedModel, response, {
+      primaryModel,
+      selectedFallback,
+      retryCount,
+      thinkingLevel: activeThinkingLevel,
+      hasResponseJsonSchema,
+    });
+
     const rawText = response.text ?? "";
-    parsed = JSON.parse(rawText);
-  } catch (err) {
-    console.error(
-      "[gemini] structured_json parse error",
-      JSON.stringify({
-        stage: "response_json_parse",
-        model: usedModel,
-        primaryModel,
-        selectedFallback,
-        isFallbackAttempt: selectedFallback !== null,
-        retryCount,
-        errorCategory: "AI_OUTPUT_VALIDATION_FAILED",
-        httpStatus: 422,
-        finishReason: response.candidates?.[0]?.finishReason ?? "unknown",
-        errorName: err instanceof Error ? err.name : typeof err,
-        geminiReturned: true,
-        validationPassed: false,
-      }),
-    );
-    throw new GeminiApiError(
-      "AI_OUTPUT_VALIDATION_FAILED",
-      "The AI response did not match the expected structure. Please try again.",
-      422,
-    );
+    try {
+      parsed = JSON.parse(rawText);
+      break;
+    } catch (err) {
+      const isSyntaxError = err instanceof SyntaxError;
+      const nowAfterParseErr = runtimeDeps.now();
+      const remainingAfterParseErr = maxElapsedMs - (nowAfterParseErr - startMs);
+      const canRecoverJson =
+        isSyntaxError &&
+        jsonRecoveryAttempts < GEMINI_FAILOVER_POLICY.maxJsonSyntaxRetries &&
+        remainingAfterParseErr >= minAttemptBudgetMs &&
+        hasRetryBudget(nowAfterParseErr);
+
+      console.error(
+        "[gemini] structured_json parse error",
+        JSON.stringify({
+          stage: "response_json_parse",
+          model: usedModel,
+          primaryModel,
+          selectedFallback,
+          isFallbackAttempt: usedFallback,
+          thinkingLevel: activeThinkingLevel,
+          hasResponseJsonSchema,
+          retryCount,
+          jsonRecoveryAttempt: jsonRecoveryAttempts,
+          willRecoverJson: canRecoverJson,
+          errorCategory: "AI_OUTPUT_VALIDATION_FAILED",
+          httpStatus: 422,
+          finishReason: response.candidates?.[0]?.finishReason ?? "unknown",
+          responseLength: rawText.length,
+          errorName: err instanceof Error ? err.name : typeof err,
+          geminiReturned: true,
+          validationPassed: false,
+        }),
+      );
+
+      if (canRecoverJson && consumeRetryBudget(nowAfterParseErr)) {
+        jsonRecoveryAttempts += 1;
+        retryCount += 1;
+        totalAttempts += 1;
+        const recoveryTimeoutMs = Math.min(timeoutMs, remainingAfterParseErr);
+
+        try {
+          response = await runSingleAttempt(usedModel, recoveryTimeoutMs, usedFallback);
+          continue;
+        } catch (regenErr) {
+          const nowAfterRegenErr = runtimeDeps.now();
+          const classified = classifyProviderError(regenErr, "structured");
+          if (classified.retryableTransient) {
+            recordModelTransientFailure(usedModel, nowAfterRegenErr);
+          }
+          console.error(
+            "[gemini] structured_json json recovery provider error",
+            JSON.stringify({
+              stage: "json_syntax_recovery",
+              model: usedModel,
+              primaryModel,
+              selectedFallback,
+              isFallbackAttempt: usedFallback,
+              retryCount,
+              jsonRecoveryAttempt: jsonRecoveryAttempts,
+              errorCategory: classified.mapped.code,
+              httpStatus: classified.mapped.statusCode,
+              providerStatus: classified.providerStatus,
+              errorName: regenErr instanceof Error ? regenErr.name : typeof regenErr,
+              elapsedMs: nowAfterRegenErr - startMs,
+              geminiReturned: false,
+            }),
+          );
+          throw classified.mapped;
+        }
+      }
+
+      throw new GeminiApiError(
+        "AI_OUTPUT_VALIDATION_FAILED",
+        "The AI response did not match the expected structure. Please try again.",
+        422,
+      );
+    }
   }
 
   try {
@@ -984,8 +1089,11 @@ export async function generateStructuredJson<T>(options: {
         model: usedModel,
         primaryModel,
         selectedFallback,
-        isFallbackAttempt: selectedFallback !== null,
+        isFallbackAttempt: usedFallback,
+        thinkingLevel: activeThinkingLevel,
+        hasResponseJsonSchema,
         retryCount,
+        jsonRecoveryAttempts,
         errorCategory: "AI_OUTPUT_VALIDATION_FAILED",
         httpStatus: 422,
         errorName: err instanceof Error ? err.name : typeof err,
