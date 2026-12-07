@@ -13,6 +13,7 @@ import {
   ExternalLink,
   FileSearch,
   Layers,
+  Loader2,
   MapPin,
   ShieldCheck,
 } from "lucide-react";
@@ -27,6 +28,7 @@ import type {
   SourceRef,
   TargetRequirements,
 } from "@/lib/ai/schemas";
+import type { TrainingCentreReportSnapshot } from "@/lib/db/models";
 import { AppSidebarShell } from "@/components/layout/app-sidebar-shell";
 import { ComparisonCard } from "@/components/analysis/comparison-card";
 import { SourcesPanel } from "@/components/analysis/sources-panel";
@@ -49,8 +51,12 @@ interface ReportSummary {
 
 interface ReportDetail {
   id: string;
+  occupationId?: string | null;
+  qualificationId?: string | null;
+  foundationCatalogueVersion?: string | null;
   profileSnapshot?: CandidateProfileDraft | null;
   preferredTrainingLocation?: PreferredTrainingLocationRecord | null;
+  trainingCentreSnapshot?: TrainingCentreReportSnapshot | null;
   targetRequirements: TargetRequirements;
   comparisonReport: ComparisonReport;
   researchResult: SearchResearchResult;
@@ -101,6 +107,8 @@ function SkillMapContent() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [savedToast, setSavedToast] = useState(false);
+  const [retryingResearch, setRetryingResearch] = useState(false);
+  const [retryResearchError, setRetryResearchError] = useState<string | null>(null);
 
   // Progressive disclosure states (concise & collapsed by default)
   const [showAllCandidateSkills, setShowAllCandidateSkills] = useState(false);
@@ -275,6 +283,63 @@ function SkillMapContent() {
   );
 
   const pmkvyCount = verifiedPmkvy.length;
+
+  async function handleRetryReportCourseResearch() {
+    if (!report || retryingResearch) return;
+    setRetryingResearch(true);
+    setRetryResearchError(null);
+    try {
+      const profile = report.profileSnapshot ?? sessionProfile;
+      const researchRes = await fetch("/api/analysis/research", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          occupationId: report.occupationId ?? undefined,
+          targetTitle: report.targetRequirements.targetTitle,
+          comparisonReport: report.comparisonReport,
+          profile: profile ?? undefined,
+          preferredTrainingLocation: report.preferredTrainingLocation ?? undefined,
+        }),
+      });
+      const researchJson = await researchRes.json();
+      if (!researchRes.ok) {
+        setRetryResearchError(
+          researchJson.error?.message ?? "Course matching could not be completed right now.",
+        );
+        return;
+      }
+
+      const patchRes = await fetch(`/api/reports/${report.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          researchResult: researchJson.researchResult,
+          recommendationResult: researchJson.recommendationResult,
+        }),
+      });
+      if (!patchRes.ok) {
+        const patchErr = await patchRes.json().catch(() => null);
+        setRetryResearchError(
+          patchErr?.error?.message ?? "Updated course matches could not be persisted.",
+        );
+        return;
+      }
+
+      setReport((prev) =>
+        prev
+          ? {
+              ...prev,
+              researchResult: researchJson.researchResult,
+              recommendationResult: researchJson.recommendationResult,
+            }
+          : prev,
+      );
+    } catch {
+      setRetryResearchError("Course matching retry failed. Please try again.");
+    } finally {
+      setRetryingResearch(false);
+    }
+  }
 
   function toggleCourseDetails(sourceRecordId: string) {
     setExpandedCourseIds((prev) => ({
@@ -941,16 +1006,147 @@ function SkillMapContent() {
                 {verifiedPmkvy.map((rec) => renderCourseCard(rec, true))}
               </section>
             ) : (
-              <section className="rounded-lg border border-[var(--marg-border)] bg-[var(--marg-surface)] p-6">
-                <p className="text-sm font-medium text-[var(--marg-text)]">
-                  No verified PMKVY programme match found yet.
-                </p>
-                <p className="mt-1.5 text-xs leading-relaxed text-[var(--marg-text-muted)]">
-                  {report.recommendationResult.noMatchReason ??
-                    "MARG only counts programmes whose PMKVY association is independently verified from official MSDE/PMKVY records."}
-                </p>
+              <section className="rounded-lg border border-[var(--marg-border)] bg-[var(--marg-surface)] p-6 space-y-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <p className="text-sm font-medium text-[var(--marg-text)]">
+                      No verified PMKVY programme match found yet.
+                    </p>
+                    <p className="mt-1.5 text-xs leading-relaxed text-[var(--marg-text-muted)]">
+                      {report.recommendationResult.noMatchReason ??
+                        "MARG only counts programmes whose PMKVY association is independently verified from official MSDE/PMKVY records."}
+                    </p>
+                  </div>
+                  {report.researchResult.records.length === 0 &&
+                    report.researchResult.researchWarnings.length > 0 && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={handleRetryReportCourseResearch}
+                        disabled={retryingResearch}
+                        data-testid="skill-map-retry-research-btn"
+                      >
+                        {retryingResearch ? (
+                          <>
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                            <span>Retrying...</span>
+                          </>
+                        ) : (
+                          <span>Retry Course Matching</span>
+                        )}
+                      </Button>
+                    )}
+                </div>
+                {retryResearchError && <Alert variant="warning">{retryResearchError}</Alert>}
               </section>
             )}
+
+            {/* Separate Non-PMKVY General Learning Guidance (Only when 0 verified PMKVY matches) */}
+            {pmkvyCount === 0 &&
+              report.recommendationResult.generalLearningGuidance &&
+              report.recommendationResult.generalLearningGuidance.length > 0 && (
+                <section
+                  aria-label="General non-PMKVY learning guidance"
+                  data-testid="general-non-pmkvy-guidance"
+                  className="rounded-lg border border-[var(--marg-border)] bg-[var(--marg-surface)] p-5 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-sm font-semibold text-[var(--marg-text)]">
+                      General Learning Guidance
+                    </h2>
+                    <Badge variant="unknown">
+                      Non-PMKVY guidance · Not an official PMKVY programme
+                    </Badge>
+                  </div>
+                  <ul className="grid gap-2.5 sm:grid-cols-2">
+                    {report.recommendationResult.generalLearningGuidance.map((item, idx) => (
+                      <li
+                        key={idx}
+                        className="rounded border border-[var(--marg-border)] bg-[var(--marg-bg)] p-3 text-xs space-y-1"
+                      >
+                        <p className="font-semibold text-[var(--marg-text)]">{item.topic}</p>
+                        <p className="leading-relaxed text-[var(--marg-text-muted)]">
+                          {item.suggestion}
+                        </p>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+
+            {/* Connected Phase 3 Training Centres Snapshot for Saved Preferred Location */}
+            {report.preferredTrainingLocation?.city &&
+              report.preferredTrainingLocation?.stateOrUT && (
+                <section
+                  aria-label="Training centres for preferred location"
+                  data-testid="skill-map-centres-snapshot"
+                  className="rounded-lg border border-[var(--marg-border)] bg-[var(--marg-surface)] p-5 space-y-3.5"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <MapPin
+                          className="h-4 w-4 text-[var(--marg-forest)] dark:text-[var(--marg-lime)]"
+                          aria-hidden="true"
+                        />
+                        <h2 className="text-base font-semibold text-[var(--marg-text)]">
+                          Training Centres in {report.preferredTrainingLocation.city},{" "}
+                          {report.preferredTrainingLocation.stateOrUT}
+                        </h2>
+                      </div>
+                      <p className="mt-1 text-xs text-[var(--marg-text-muted)]">
+                        {report.trainingCentreSnapshot
+                          ? report.trainingCentreSnapshot.totalListedCentres > 0
+                            ? `${report.trainingCentreSnapshot.totalListedCentres} published PMKVY 4.0 directory ${report.trainingCentreSnapshot.totalListedCentres === 1 ? "listing" : "listings"} in ${report.trainingCentreSnapshot.matchedDistrictCanonical ?? report.preferredTrainingLocation.city} (snapshot ${report.trainingCentreSnapshot.sourceSnapshotDate}).`
+                            : report.trainingCentreSnapshot.locationGuidance ??
+                              "No matching published PMKVY 4.0 directory listings for this location."
+                          : "Open Training Centres to search MARG's audited 4,029-centre PMKVY 4.0 directory for this location."}
+                      </p>
+                    </div>
+                    <Button asChild size="sm" variant="outline">
+                      <Link href={`/training-centres?reportId=${report.id}`}>
+                        <span>View Full Centre Directory</span>
+                        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                      </Link>
+                    </Button>
+                  </div>
+
+                  {report.trainingCentreSnapshot &&
+                    report.trainingCentreSnapshot.sampleCentres.length > 0 && (
+                      <>
+                        <div className="grid gap-2.5 sm:grid-cols-2">
+                          {report.trainingCentreSnapshot.sampleCentres.slice(0, 4).map((c) => (
+                            <div
+                              key={`${c.tcId}-${c.sourceRow}`}
+                              className="rounded border border-[var(--marg-border)] bg-[var(--marg-bg)] p-3 text-xs space-y-1"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <p className="font-semibold text-[var(--marg-text)]">
+                                  {c.centreName}
+                                </p>
+                                <span className="font-mono text-[10px] text-[var(--marg-text-muted)]">
+                                  {c.tcId}
+                                </span>
+                              </div>
+                              <p className="text-[var(--marg-text-muted)]">{c.trainingPartner}</p>
+                              <p className="text-[11px] text-[var(--marg-text-muted)]">
+                                {c.district}, {c.state} · Listed in source dataset · Current status,
+                                batches &amp; course mapping unconfirmed
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                        <p className="text-[11px] text-[var(--marg-text-muted)]">
+                          Source: {report.trainingCentreSnapshot.sourceFilename} (snapshot{" "}
+                          {report.trainingCentreSnapshot.sourceSnapshotDate}). The source directory
+                          does not establish which qualifications or live batches are offered at
+                          each centre.
+                        </p>
+                      </>
+                    )}
+                </section>
+              )}
 
             {/* Separate Section: Other Official Qualifications (Collapsed by Default, Never Counted in PMKVY Banner) */}
             {otherOfficialQualifications.length > 0 && (

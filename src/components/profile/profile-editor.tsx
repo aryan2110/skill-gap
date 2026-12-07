@@ -91,6 +91,22 @@ export function ProfileEditor({
     });
   }
 
+  function addCertification() {
+    onChange({
+      ...value,
+      certifications: [
+        ...value.certifications,
+        {
+          itemId: makeId("cert"),
+          name: "",
+          issuer: "",
+          date: "",
+          evidenceExcerpt: "Added manually",
+        },
+      ],
+    });
+  }
+
   return (
     <div className="space-y-5">
       <Card>
@@ -120,25 +136,28 @@ export function ProfileEditor({
         <CardContent className="space-y-4">
           <div className="flex flex-wrap gap-2">
             {value.skills.length === 0 ? (
-              <p className="text-sm text-slate-500">No skills added yet.</p>
+              <p className="text-sm text-[var(--marg-text-muted)]">No skills added yet.</p>
             ) : (
               value.skills.map((skill) => (
                 <span
                   key={skill.itemId}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-800"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-[var(--marg-border)] bg-[var(--marg-bg)] px-2.5 py-1 text-xs font-medium text-[var(--marg-text)]"
                 >
                   <span>{skill.name}</span>
                   {skill.proficiency && skill.proficiency !== "Not specified" && (
-                    <span className="text-emerald-700 dark:text-lime-300">
+                    <span className="text-[var(--marg-forest)] dark:text-[var(--marg-lime)]">
                       · {skill.proficiency}
                     </span>
                   )}
-                  <span className="text-slate-400">({skill.category})</span>
+                  <span className="text-[var(--marg-text-muted)]">({skill.category})</span>
+                  <span className="rounded border border-[var(--marg-border)] px-1 py-0.5 text-[10px] text-[var(--marg-text-muted)]">
+                    {skill.evidenceType === "manual_entry" ? "Manual" : "AI-extracted"}
+                  </span>
                   <button
                     type="button"
                     aria-label={`Remove skill ${skill.name}`}
                     onClick={() => removeSkill(skill.itemId)}
-                    className="ml-1 rounded text-slate-400 hover:text-rose-600"
+                    className="ml-1 rounded text-[var(--marg-text-muted)] hover:text-rose-600 cursor-pointer"
                   >
                     <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                   </button>
@@ -189,12 +208,12 @@ export function ProfileEditor({
         </CardHeader>
         <CardContent className="space-y-3">
           {value.education.length === 0 ? (
-            <p className="text-sm text-slate-500">No education entries.</p>
+            <p className="text-sm text-[var(--marg-text-muted)]">No education entries.</p>
           ) : (
             value.education.map((edu, idx) => (
               <div
                 key={edu.itemId}
-                className="grid gap-2 rounded-lg border border-slate-200 p-3 sm:grid-cols-2"
+                className="grid gap-2 rounded-lg border border-[var(--marg-border)] bg-[var(--marg-bg)] p-3 sm:grid-cols-2"
               >
                 <Input
                   aria-label="Qualification"
@@ -271,10 +290,10 @@ export function ProfileEditor({
         </CardHeader>
         <CardContent className="space-y-3">
           {value.experience.length === 0 ? (
-            <p className="text-sm text-slate-500">No experience entries.</p>
+            <p className="text-sm text-[var(--marg-text-muted)]">No experience entries.</p>
           ) : (
             value.experience.map((exp, idx) => (
-              <div key={exp.itemId} className="space-y-2 rounded-lg border border-slate-200 p-3">
+              <div key={exp.itemId} className="space-y-2 rounded-lg border border-[var(--marg-border)] bg-[var(--marg-bg)] p-3">
                 <div className="grid gap-2 sm:grid-cols-3">
                   <Input
                     aria-label="Role"
@@ -342,10 +361,10 @@ export function ProfileEditor({
         </CardHeader>
         <CardContent className="space-y-3">
           {value.projects.length === 0 ? (
-            <p className="text-sm text-slate-500">No project entries.</p>
+            <p className="text-sm text-[var(--marg-text-muted)]">No project entries.</p>
           ) : (
             value.projects.map((proj, idx) => (
-              <div key={proj.itemId} className="space-y-2 rounded-lg border border-slate-200 p-3">
+              <div key={proj.itemId} className="space-y-2 rounded-lg border border-[var(--marg-border)] bg-[var(--marg-bg)] p-3">
                 <div className="flex gap-2">
                   <Input
                     aria-label="Project name"
@@ -382,6 +401,78 @@ export function ProfileEditor({
                     onChange({ ...value, projects: next });
                   }}
                 />
+              </div>
+            ))
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between">
+          <div>
+            <CardTitle className="text-base">Certifications</CardTitle>
+            <CardDescription>Verified certificates, trade credentials, or assessments.</CardDescription>
+          </div>
+          <Button type="button" variant="outline" size="sm" onClick={addCertification}>
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            <span>Add</span>
+          </Button>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {value.certifications.length === 0 ? (
+            <p className="text-sm text-[var(--marg-text-muted)]">No certification entries.</p>
+          ) : (
+            value.certifications.map((cert, idx) => (
+              <div
+                key={cert.itemId}
+                className="grid gap-2 rounded-lg border border-[var(--marg-border)] bg-[var(--marg-bg)] p-3 sm:grid-cols-3"
+              >
+                <Input
+                  aria-label="Certification name"
+                  placeholder="Certification name"
+                  value={cert.name}
+                  onChange={(e) => {
+                    const next = [...value.certifications];
+                    next[idx] = { ...cert, name: e.target.value };
+                    onChange({ ...value, certifications: next });
+                  }}
+                />
+                <Input
+                  aria-label="Issuing organization"
+                  placeholder="Issuer"
+                  value={cert.issuer}
+                  onChange={(e) => {
+                    const next = [...value.certifications];
+                    next[idx] = { ...cert, issuer: e.target.value };
+                    onChange({ ...value, certifications: next });
+                  }}
+                />
+                <div className="flex gap-2">
+                  <Input
+                    aria-label="Certification date"
+                    placeholder="Date"
+                    value={cert.date}
+                    onChange={(e) => {
+                      const next = [...value.certifications];
+                      next[idx] = { ...cert, date: e.target.value };
+                      onChange({ ...value, certifications: next });
+                    }}
+                  />
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label="Remove certification entry"
+                    onClick={() =>
+                      onChange({
+                        ...value,
+                        certifications: value.certifications.filter((x) => x.itemId !== cert.itemId),
+                      })
+                    }
+                  >
+                    <Trash2 className="h-4 w-4 text-rose-600" aria-hidden="true" />
+                  </Button>
+                </div>
               </div>
             ))
           )}

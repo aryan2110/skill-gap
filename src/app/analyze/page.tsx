@@ -20,6 +20,7 @@ import {
   type CandidateProfileDraft,
   type ComparisonReport,
   type CourseRecommendationResult,
+  type ProfileSourceMode,
   type SearchResearchResult,
   type SourceFactRecord,
   type TargetRequirements,
@@ -28,6 +29,16 @@ import type {
   OccupationRecord,
   SectorCatalogueItem,
 } from "@/lib/catalogues/schemas";
+import type { TrainingCentreReportSnapshot } from "@/lib/db/models";
+
+interface EnrichedOccupationOption extends OccupationRecord {
+  foundationVerification?: {
+    existsInNqrSnapshot: boolean;
+    qpRelationshipStatus: string;
+    pmkvySchemeAssociation: string;
+    hasVerifiedCompetencyFramework: boolean;
+  };
+}
 import {
   INDIAN_STATES_AND_UTS,
   isValidIndianStateOrUT,
@@ -117,12 +128,13 @@ export default function AnalyzePage() {
 
   // Step 2: Profile
   const [profile, setProfile] = useState<CandidateProfileDraft>(EMPTY_PROFILE);
+  const [profileSourceMode, setProfileSourceMode] = useState<ProfileSourceMode>("manual");
   const [savedProfileId, setSavedProfileId] = useState<string | null>(null);
   const [savedRevision, setSavedRevision] = useState<number>(1);
 
   // Step 3: Official Occupation Catalogue selection (Sector -> Official Job Role)
   const [sectors, setSectors] = useState<SectorCatalogueItem[]>([]);
-  const [catalogueOccupations, setCatalogueOccupations] = useState<OccupationRecord[]>([]);
+  const [catalogueOccupations, setCatalogueOccupations] = useState<EnrichedOccupationOption[]>([]);
   const [selectedSectorId, setSelectedSectorId] = useState<string>("it-ites");
   const [roleSearchQuery, setRoleSearchQuery] = useState("");
   const [selectedOccupationId, setSelectedOccupationId] = useState<string | null>(null);
@@ -138,7 +150,9 @@ export default function AnalyzePage() {
   const [comparison, setComparison] = useState<ComparisonReport | null>(null);
   const [research, setResearch] = useState<SearchResearchResult | null>(null);
   const [recommendations, setRecommendations] = useState<CourseRecommendationResult | null>(null);
+  const [centreSnapshot, setCentreSnapshot] = useState<TrainingCentreReportSnapshot | null>(null);
   const [savedReportId, setSavedReportId] = useState<string | null>(null);
+  const [analysisStageLabel, setAnalysisStageLabel] = useState<string>("Building skill map...");
   const [researchError, setResearchError] = useState<string | null>(null);
   const [retryingResearch, setRetryingResearch] = useState(false);
 
@@ -164,6 +178,9 @@ export default function AnalyzePage() {
             setProfile(toProfileDraft(json.profile));
             setSavedProfileId(json.profile.id ?? null);
             setSavedRevision(json.profile.revision ?? 1);
+            if (json.profile.extractionMeta?.sourceMode) {
+              setProfileSourceMode(json.profile.extractionMeta.sourceMode);
+            }
           }
         }
         if (catalogueRes.ok) {
@@ -262,6 +279,7 @@ export default function AnalyzePage() {
         throw new Error(json.error?.message ?? "Resume extraction failed.");
       }
       setProfile(json.draft);
+      setProfileSourceMode("resume_ai");
       setStep(2);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Resume extraction failed.");
@@ -278,7 +296,7 @@ export default function AnalyzePage() {
       const res = await fetch("/api/profile", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ profile, sourceMode: resumeText ? "resume_ai" : "manual" }),
+        body: JSON.stringify({ profile, sourceMode: profileSourceMode }),
       });
       const json = await res.json();
       if (!res.ok) {
@@ -361,7 +379,9 @@ export default function AnalyzePage() {
     setComparison(null);
     setResearch(null);
     setRecommendations(null);
+    setCentreSnapshot(null);
     setSavedReportId(null);
+    setAnalysisStageLabel("Comparing skills against official requirements...");
     try {
       const compareRes = await fetch("/api/analysis/compare", {
         method: "POST",
@@ -378,6 +398,7 @@ export default function AnalyzePage() {
       let resolvedResearch: SearchResearchResult;
       let resolvedRecs: CourseRecommendationResult;
 
+      setAnalysisStageLabel("Matching verified courses...");
       const candidateEducationSummary = [
         profile.profileSummary,
         ...profile.education.map((e) =>
@@ -437,6 +458,7 @@ export default function AnalyzePage() {
       setResearch(resolvedResearch);
       setRecommendations(resolvedRecs);
 
+      setAnalysisStageLabel("Saving report & centre snapshot...");
       const saveRes = await fetch("/api/reports", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -455,6 +477,7 @@ export default function AnalyzePage() {
       if (saveRes.ok) {
         const saveJson = await saveRes.json();
         setSavedReportId(saveJson.report?.id ?? null);
+        setCentreSnapshot(saveJson.report?.trainingCentreSnapshot ?? null);
       } else {
         const saveErr = await saveRes.json().catch(() => null);
         throw new Error(saveErr?.error?.message ?? "Could not save analysis report.");
@@ -516,24 +539,50 @@ export default function AnalyzePage() {
       setRecommendations(resolvedRecs);
       setResearchError(null);
 
-      const saveRes = await fetch("/api/reports", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          candidateProfileId: savedProfileId ?? "session-profile",
-          profileRevision: savedRevision,
-          occupationId: selectedOccupation?.occupationId ?? null,
-          profileSnapshot: profile,
-          preferredTrainingLocation,
-          targetRequirements,
-          comparisonReport: comparison,
-          researchResult: resolvedResearch,
-          recommendationResult: resolvedRecs,
-        }),
-      });
-      if (saveRes.ok) {
-        const saveJson = await saveRes.json();
-        setSavedReportId(saveJson.report?.id ?? null);
+      // Update the existing saved report in-place (avoiding duplicate reports on retry)
+      if (savedReportId) {
+        const patchRes = await fetch(`/api/reports/${savedReportId}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            researchResult: resolvedResearch,
+            recommendationResult: resolvedRecs,
+          }),
+        });
+        if (!patchRes.ok) {
+          const patchErr = await patchRes.json().catch(() => null);
+          setResearchError(
+            patchErr?.error?.message ??
+              "Course matching succeeded, but updating the saved report failed.",
+          );
+        }
+      } else {
+        const saveRes = await fetch("/api/reports", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            candidateProfileId: savedProfileId ?? "session-profile",
+            profileRevision: savedRevision,
+            occupationId: selectedOccupation?.occupationId ?? null,
+            profileSnapshot: profile,
+            preferredTrainingLocation,
+            targetRequirements,
+            comparisonReport: comparison,
+            researchResult: resolvedResearch,
+            recommendationResult: resolvedRecs,
+          }),
+        });
+        if (saveRes.ok) {
+          const saveJson = await saveRes.json();
+          setSavedReportId(saveJson.report?.id ?? null);
+          setCentreSnapshot(saveJson.report?.trainingCentreSnapshot ?? null);
+        } else {
+          const saveErr = await saveRes.json().catch(() => null);
+          setResearchError(
+            saveErr?.error?.message ??
+              "Course matching succeeded, but saving the report failed.",
+          );
+        }
       }
     } catch (err) {
       setResearchError(
@@ -748,7 +797,10 @@ export default function AnalyzePage() {
                 <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--marg-border)] pt-5">
                   <button
                     type="button"
-                    onClick={() => goToStep(2)}
+                    onClick={() => {
+                      setProfileSourceMode("manual");
+                      goToStep(2);
+                    }}
                     className="text-xs font-medium text-[var(--marg-text-muted)] underline-offset-4 hover:text-[var(--marg-text)] hover:underline cursor-pointer"
                   >
                     Skip to manual profile entry
@@ -775,19 +827,37 @@ export default function AnalyzePage() {
             {/* STEP 2: Review & Confirm Profile */}
             {step === 2 && (
               <div className="space-y-6 rounded-lg border border-[var(--marg-border)] bg-[var(--marg-surface)] p-6 sm:p-8">
-                <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[var(--marg-text-muted)]">
-                    STAGE 02 · REVIEW PROFILE
-                  </p>
-                  <h2 className="mt-1 text-lg font-semibold text-[var(--marg-text)]">
-                    Review &amp; confirm your extracted profile
-                  </h2>
-                  <p className="mt-1 text-sm text-[var(--marg-text-muted)]">
-                    Edit any skills, education, or experience before saving to your session.
-                  </p>
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[var(--marg-text-muted)]">
+                      STAGE 02 · REVIEW PROFILE
+                    </p>
+                    <h2 className="mt-1 text-lg font-semibold text-[var(--marg-text)]">
+                      Review &amp; confirm your profile
+                    </h2>
+                    <p className="mt-1 text-sm text-[var(--marg-text-muted)]">
+                      Edit any skills, education, experience, or certifications before saving to
+                      your session.
+                    </p>
+                  </div>
+                  <Badge variant={profileSourceMode === "manual" ? "default" : "navy"}>
+                    {profileSourceMode === "resume_ai"
+                      ? "AI-extracted draft"
+                      : profileSourceMode === "resume_ai_edited"
+                        ? "AI-extracted · User-edited"
+                        : "Manual profile entry"}
+                  </Badge>
                 </div>
 
-                <ProfileEditor value={profile} onChange={setProfile} />
+                <ProfileEditor
+                  value={profile}
+                  onChange={(next) => {
+                    setProfile(next);
+                    if (profileSourceMode === "resume_ai") {
+                      setProfileSourceMode("resume_ai_edited");
+                    }
+                  }}
+                />
 
                 <div className="flex items-center justify-between border-t border-[var(--marg-border)] pt-5">
                   <Button
@@ -926,6 +996,16 @@ export default function AnalyzePage() {
                                 {occ.qualificationCode ?? occ.occupationId}
                                 {occ.awardingBody ? ` · ${occ.awardingBody}` : ""}
                               </p>
+                              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                <Badge variant="navy" className="text-[10px]">
+                                  NQR competencies verified
+                                </Badge>
+                                {occ.foundationVerification?.qpRelationshipStatus !== "confirmed" && (
+                                  <Badge variant="unknown" className="text-[10px]">
+                                    QP crosswalk unconfirmed
+                                  </Badge>
+                                )}
+                              </div>
                             </div>
                             {isSelected && (
                               <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--marg-lime)] text-[var(--marg-lime-fg)]">
@@ -1155,7 +1235,7 @@ export default function AnalyzePage() {
                     {busy ? (
                       <>
                         <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                        <span>Building skill map...</span>
+                        <span>{analysisStageLabel}</span>
                       </>
                     ) : (
                       <>
@@ -1302,6 +1382,21 @@ export default function AnalyzePage() {
                       )}
                     </Button>
                   </Alert>
+                )}
+
+                {centreSnapshot && (
+                  <p
+                    data-testid="completion-centre-snapshot"
+                    className="rounded-md border border-[var(--marg-border)] bg-[var(--marg-bg)] px-3.5 py-2.5 text-xs text-[var(--marg-text-muted)]"
+                  >
+                    <strong className="font-medium text-[var(--marg-text)]">
+                      Training centres ({trimmedPreferredCity}, {canonicalPreferredState}):{" "}
+                    </strong>
+                    {centreSnapshot.totalListedCentres > 0
+                      ? `${centreSnapshot.totalListedCentres} source-listed PMKVY 4.0 ${centreSnapshot.totalListedCentres === 1 ? "centre" : "centres"} in ${centreSnapshot.matchedDistrictCanonical ?? trimmedPreferredCity} (snapshot ${centreSnapshot.sourceSnapshotDate}; current status, batches & course offerings unconfirmed).`
+                      : centreSnapshot.locationGuidance ??
+                        `No source-listed PMKVY 4.0 centres matched ${trimmedPreferredCity}, ${canonicalPreferredState}.`}
+                  </p>
                 )}
 
                 {otherOfficialQualifications.length > 0 && (
