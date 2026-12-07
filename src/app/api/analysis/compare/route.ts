@@ -264,7 +264,26 @@ ${JSON.stringify(targetRequirements)}`,
       promptVersion: prompt.id,
     });
   } catch (err) {
-    console.error("[analysis/compare] failed:", err instanceof Error ? err.message : err);
+    const errorCategory =
+      err instanceof z.ZodError
+        ? "VALIDATION_ERROR"
+        : err instanceof Error
+          ? err.name || "Error"
+          : "UNKNOWN_ERROR";
+    const httpStatus =
+      err && typeof err === "object" && "statusCode" in err && typeof err.statusCode === "number"
+        ? err.statusCode
+        : err instanceof z.ZodError
+          ? 400
+          : 500;
+    console.error(
+      "[analysis/compare] comparison failed",
+      JSON.stringify({
+        stage: "skill_comparison",
+        errorCategory,
+        httpStatus,
+      }),
+    );
     return apiErrorResponse(err, "Could not complete skill-gap comparison.");
   }
 }

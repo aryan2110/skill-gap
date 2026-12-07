@@ -64,11 +64,14 @@ export const BatchDetailsSchema = z.object({
 
 export const VerificationBreakdownSchema = z.object({
   qualification: z.string().max(40),
+  occupationRelationship: z.string().max(40).optional(),
   pmkvyAssociation: z.string().max(40),
   curriculum: z.string().max(40),
   eligibility: z.string().max(40),
   duration: z.string().max(40),
   availability: z.string().max(40),
+  centreIdentified: z.string().max(40).optional(),
+  batchAvailability: z.string().max(40).optional(),
 });
 
 export const SourceFactRecordSchema = z.object({
@@ -138,6 +141,13 @@ export const CourseRecommendationItemSchema = z.object({
   limitations: z.array(z.string().max(300)).default([]),
 });
 
+export const NonPmkvyGuidanceItemSchema = z.object({
+  topic: z.string().min(1).max(160),
+  relatedRequirementId: z.string().min(1).max(80).nullable().default(null),
+  suggestion: z.string().min(1).max(400),
+  label: z.literal("General non-PMKVY learning guidance (not an official PMKVY programme)"),
+});
+
 export const CourseRecommendationResultSchema = z.object({
   schemaVersion: z
     .literal(COURSE_RECOMMENDATION_SCHEMA_VERSION)
@@ -148,9 +158,12 @@ export const CourseRecommendationResultSchema = z.object({
     .min(0)
     .max(3)
     .optional(),
+  generalLearningGuidance: z.array(NonPmkvyGuidanceItemSchema).max(5).optional(),
   noMatchReason: z.string().max(500).nullable().default(null),
   overallLimitations: z.array(z.string().max(400)).default([]),
 });
+
+export type NonPmkvyGuidanceItem = z.infer<typeof NonPmkvyGuidanceItemSchema>;
 
 export type SourceFactRecord = z.infer<typeof SourceFactRecordSchema>;
 export type SearchResearchResult = z.infer<typeof SearchResearchResultSchema>;

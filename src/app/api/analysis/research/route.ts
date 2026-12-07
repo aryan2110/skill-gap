@@ -17,11 +17,13 @@ import {
   SearchResearchResultSchema,
 } from "@/lib/ai/schemas";
 import {
+  buildGeneralLearningGuidanceFromGaps,
   buildResearchBundleFromCatalogueCourses,
   evaluateCandidateEligibility,
   filterVerifiedCoursesForOccupation,
   getOccupationById,
 } from "@/lib/catalogues";
+import { discoverAuditedCentres } from "@/lib/catalogues/foundation";
 import {
   normalizeCacheKey,
   validateAndCapSourceUrls,
@@ -81,6 +83,19 @@ export async function POST(req: Request) {
     );
     const validRequirementIds = new Set(body.comparisonReport.items.map((i) => i.requirementId));
 
+    // Resolve location centre count from Phase 3 indexed directory (0 AI calls)
+    const locationCentreLookup = body.preferredTrainingLocation
+      ? discoverAuditedCentres({
+          city: body.preferredTrainingLocation.city,
+          state: body.preferredTrainingLocation.stateOrUT,
+          pageSize: 5,
+        })
+      : null;
+    const locationCentreCount =
+      locationCentreLookup && locationCentreLookup.ok
+        ? locationCentreLookup.pagination.totalItems
+        : null;
+
     // =========================================================================
     // STEP A: Deterministic local curated verified catalogue filtering (0 AI calls)
     // =========================================================================
@@ -96,6 +111,10 @@ export async function POST(req: Request) {
       const researchResult = buildResearchBundleFromCatalogueCourses(
         filtered.candidates,
         `Local curated verified catalogue filter for ${occupation?.jobRoleName ?? body.targetTitle} (sector: ${occupation?.sectorName ?? body.sectorId ?? "all"}; ${filtered.pmkvyVerifiedCandidates.length} PMKVY-verified, ${filtered.nqrOnlyCandidates.length} NQR-only, excluded ${filtered.excludedUnverifiedCount} unverified rows)`,
+        {
+          selectedOccupationId: occupation?.occupationId ?? null,
+          locationCentreCount,
+        },
       );
 
       // Compute deterministic eligibility status for each shortlisted course
@@ -168,9 +187,17 @@ Return CourseRecommendationResult JSON with exact keys:
         splitUnconfirmedPmkvy: true,
       });
 
+      const finalRecommendations =
+        recommendationResult.recommendations.length === 0
+          ? {
+              ...recommendationResult,
+              generalLearningGuidance: buildGeneralLearningGuidanceFromGaps(body.comparisonReport),
+            }
+          : recommendationResult;
+
       return NextResponse.json({
         researchResult,
-        recommendationResult,
+        recommendationResult: finalRecommendations,
         catalogueStats: {
           shortlistedVerifiedCount: filtered.candidates.length,
           pmkvyVerifiedCandidateCount: filtered.pmkvyVerifiedCandidates.length,
@@ -218,7 +245,9 @@ Return CourseRecommendationResult JSON with exact keys:
           schemaVersion: "course_recommendations.v1",
           recommendations: [],
           otherOfficialQualifications: [],
-          noMatchReason: "No verified PMKVY match found for this analysis yet.",
+          generalLearningGuidance: buildGeneralLearningGuidanceFromGaps(body.comparisonReport),
+          noMatchReason:
+            "No suitable verified PMKVY recommendation is currently available for this occupation in the local catalogue.",
           overallLimitations: ["Only officially verified course records may be recommended."],
         },
         promptVersions: {

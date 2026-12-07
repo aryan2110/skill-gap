@@ -3,12 +3,12 @@ import { z } from "zod";
 import { getOrCreateSession, requireExistingSession } from "@/lib/auth/session";
 import { connectToMongo } from "@/lib/db/connection";
 import { CandidateProfileModel } from "@/lib/db/models";
-import { CandidateProfileSaveInputSchema } from "@/lib/ai/schemas";
-import { apiErrorResponse } from "@/lib/validation/api-response";
+import { CandidateProfileSaveInputSchema, ProfileSourceModeSchema } from "@/lib/ai/schemas";
+import { apiErrorResponse, isDatabaseError } from "@/lib/validation/api-response";
 
 const PutProfileBodySchema = z.object({
   profile: CandidateProfileSaveInputSchema,
-  sourceMode: z.enum(["resume_ai", "manual"]).default("manual"),
+  sourceMode: ProfileSourceModeSchema.default("manual"),
 });
 
 export async function GET() {
@@ -38,10 +38,26 @@ export async function GET() {
         languages: doc.languages ?? [],
         additionalInfo: doc.additionalInfo ?? [],
         extractionWarnings: doc.extractionWarnings,
+        extractionMeta: doc.extractionMeta ?? null,
         updatedAt: doc.updatedAt,
       },
     });
   } catch (err) {
+    if (isDatabaseError(err)) {
+      console.error(
+        "[profile] get failed",
+        JSON.stringify({ stage: "mongodb_read", errorCategory: "DATABASE_UNAVAILABLE", httpStatus: 503 }),
+      );
+      return NextResponse.json(
+        {
+          error: {
+            code: "DATABASE_UNAVAILABLE",
+            message: "Database temporarily unavailable — could not load your profile.",
+          },
+        },
+        { status: 503 },
+      );
+    }
     return apiErrorResponse(err);
   }
 }
@@ -63,10 +79,14 @@ export async function PUT(req: Request) {
           revision: nextRevision,
           expiresAt: session.expiresAt,
           extractionMeta: {
-            provider: "gemini",
-            model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
-            promptVersion: "resume-profile.v2",
+            provider: body.sourceMode === "manual" ? "manual" : "gemini",
+            model:
+              body.sourceMode === "manual"
+                ? "manual"
+                : process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
+            promptVersion: body.sourceMode === "manual" ? "manual" : "resume-profile.v2",
             sourceMode: body.sourceMode,
+            userConfirmedAt: new Date().toISOString(),
           },
         },
       },
@@ -89,10 +109,26 @@ export async function PUT(req: Request) {
         languages: updated.languages ?? [],
         additionalInfo: updated.additionalInfo ?? [],
         extractionWarnings: updated.extractionWarnings,
+        extractionMeta: updated.extractionMeta ?? null,
         updatedAt: updated.updatedAt,
       },
     });
   } catch (err) {
+    if (isDatabaseError(err)) {
+      console.error(
+        "[profile] save failed",
+        JSON.stringify({ stage: "mongodb_write", errorCategory: "DATABASE_UNAVAILABLE", httpStatus: 503 }),
+      );
+      return NextResponse.json(
+        {
+          error: {
+            code: "DATABASE_UNAVAILABLE",
+            message: "Database temporarily unavailable — could not save your profile.",
+          },
+        },
+        { status: 503 },
+      );
+    }
     return apiErrorResponse(err);
   }
 }

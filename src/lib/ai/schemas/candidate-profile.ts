@@ -96,6 +96,14 @@ export const CandidateProfileSaveInputSchema = CandidateProfileDraftSchema.omit(
   extractionWarnings: z.array(z.string().max(300)).default([]),
 });
 
+export const ProfileSourceModeSchema = z.enum([
+  "resume_ai",
+  "resume_ai_edited",
+  "manual",
+]);
+
+export type ProfileSourceMode = z.infer<typeof ProfileSourceModeSchema>;
+
 export type CandidateProfileRecord = CandidateProfileDraft & {
   id: string;
   revision: number;
@@ -103,7 +111,8 @@ export type CandidateProfileRecord = CandidateProfileDraft & {
     provider: string;
     model: string;
     promptVersion: string;
-    sourceMode: "resume_ai" | "manual";
+    sourceMode: ProfileSourceMode;
+    userConfirmedAt?: string | null;
   };
   createdAt: string;
   updatedAt: string;

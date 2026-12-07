@@ -48,6 +48,43 @@ function boundExcerpt(value: unknown, maxLen: number, fieldLabel: string): strin
 const EXPLICIT_PROFICIENCY_REGEX =
   /\b(basic|beginner|introductory|elementary|familiar|intermediate|proficient|advanced|expert|working knowledge|hands-on|native|conversational|professional working)\b/i;
 
+const SKILL_NAME_SYNONYMS: Record<string, string> = {
+  js: "JavaScript",
+  "java script": "JavaScript",
+  ts: "TypeScript",
+  "type script": "TypeScript",
+  py: "Python",
+  "node js": "Node.js",
+  nodejs: "Node.js",
+  "react js": "React",
+  reactjs: "React",
+  "next js": "Next.js",
+  nextjs: "Next.js",
+  postgres: "PostgreSQL",
+  "mongo db": "MongoDB",
+  "ms excel": "Microsoft Excel",
+  "ms word": "Microsoft Word",
+  "ms office": "Microsoft Office",
+  k8s: "Kubernetes",
+  "html 5": "HTML5",
+  "css 3": "CSS3",
+};
+
+/**
+ * Deterministically normalizes unambiguous skill name aliases/casing while
+ * preserving the original resume wording in `evidenceExcerpt`.
+ */
+export function normalizeCanonicalSkillName(rawName: string): string {
+  const collapsed = rawName.replace(/\s+/g, " ").trim();
+  if (!collapsed) return "";
+  const key = collapsed
+    .toLowerCase()
+    .replace(/[._-]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return SKILL_NAME_SYNONYMS[key] ?? collapsed;
+}
+
 /**
  * Only keeps a stated proficiency when explicitly supported in the resume/evidence excerpt.
  * Missing or unsupported proficiency becomes "Not specified" — never invented.
@@ -143,7 +180,8 @@ export function normalizeAndValidateCandidateProfile(raw: unknown): CandidatePro
   const seenSkills = new Set<string>();
   const normalizedSkills: Record<string, unknown>[] = [];
   for (const [idx, skill] of asArray(obj.skills).entries()) {
-    const name = typeof skill.name === "string" ? skill.name.trim() : "";
+    const rawName = typeof skill.name === "string" ? skill.name.trim() : "";
+    const name = normalizeCanonicalSkillName(rawName);
     if (!name) continue;
     const dedupeKey = name.toLowerCase();
     if (seenSkills.has(dedupeKey)) continue;
@@ -163,7 +201,7 @@ export function normalizeAndValidateCandidateProfile(raw: unknown): CandidatePro
         typeof skill.category === "string" && skill.category.trim().length > 0
           ? skill.category.trim()
           : "Other",
-      proficiency: normalizeSkillProficiency(skill.proficiency, evidenceExcerpt, name),
+      proficiency: normalizeSkillProficiency(skill.proficiency, evidenceExcerpt, rawName || name),
       evidenceExcerpt,
     });
   }

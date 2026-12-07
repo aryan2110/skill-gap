@@ -40,7 +40,8 @@ export interface CandidateProfileDoc {
     provider: string;
     model: string;
     promptVersion: string;
-    sourceMode: "resume_ai" | "manual";
+    sourceMode: "resume_ai" | "resume_ai_edited" | "manual";
+    userConfirmedAt?: string | null;
   };
   expiresAt: Date;
   createdAt: Date;
@@ -68,11 +69,35 @@ const candidateProfileSchema = new Schema<CandidateProfileDoc>(
       model: String,
       promptVersion: String,
       sourceMode: String,
+      userConfirmedAt: { type: String, default: null },
     },
     expiresAt: { type: Date, required: true, index: { expireAfterSeconds: 0 } },
   },
   { collection: "candidateProfiles", timestamps: true },
 );
+
+export interface TrainingCentreReportSnapshot {
+  matchStatus: string;
+  matchedDistrictCanonical: string | null;
+  canonicalState: string;
+  totalListedCentres: number;
+  excludedConflictCount: number;
+  locationGuidance: string | null;
+  sourceFilename: string;
+  sourceSnapshotDate: string;
+  limitationsNote: string;
+  sampleCentres: Array<{
+    tcId: string;
+    centreName: string;
+    trainingPartner: string;
+    district: string;
+    state: string;
+    sourceRow: number;
+    currentActiveStatus: "unconfirmed";
+    currentBatchAvailability: "unconfirmed";
+    courseAssociationStatus: "unavailable";
+  }>;
+}
 
 export interface AnalysisReportDoc {
   _id: mongoose.Types.ObjectId;
@@ -84,6 +109,7 @@ export interface AnalysisReportDoc {
   qualificationId?: string | null;
   occupationCatalogueVersion?: string | null;
   courseCatalogueVersion?: string | null;
+  foundationCatalogueVersion?: string | null;
   aiModelId?: string | null;
   preferredTrainingLocation?: {
     city: string;
@@ -93,6 +119,7 @@ export interface AnalysisReportDoc {
     normalizedState?: string;
     matchedLocationType?: string;
   } | null;
+  trainingCentreSnapshot?: TrainingCentreReportSnapshot | null;
   targetRequirements: unknown;
   comparisonReport: unknown;
   researchResult: unknown;
@@ -114,8 +141,10 @@ const analysisReportSchema = new Schema<AnalysisReportDoc>(
     qualificationId: { type: String, default: null },
     occupationCatalogueVersion: { type: String, default: null },
     courseCatalogueVersion: { type: String, default: null },
+    foundationCatalogueVersion: { type: String, default: null },
     aiModelId: { type: String, default: null },
     preferredTrainingLocation: { type: Schema.Types.Mixed, default: null },
+    trainingCentreSnapshot: { type: Schema.Types.Mixed, default: null },
     targetRequirements: { type: Schema.Types.Mixed, required: true },
     comparisonReport: { type: Schema.Types.Mixed, required: true },
     researchResult: { type: Schema.Types.Mixed, required: true },

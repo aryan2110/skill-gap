@@ -43,11 +43,13 @@ import {
   TARGET_REQUIREMENTS_SCHEMA_VERSION,
   type CandidateProfileDraft,
   type ComparisonReport,
+  type NonPmkvyGuidanceItem,
   type SearchResearchResult,
   type SourceFactRecord,
   type SourceRef,
   type TargetRequirements,
 } from "@/lib/ai/schemas";
+import { getNqrByCode } from "@/lib/catalogues/foundation";
 import { classifyPublisherDomain } from "@/lib/source-verification/policy";
 
 export {
@@ -615,6 +617,16 @@ export function filterVerifiedCoursesForOccupation(options: {
 
   for (const course of pilot.courses) {
     if (course.qualificationVerificationStatus !== "verified") continue;
+    // Never recommend any NQR identifier quarantined as excluded_conflict in Phase 1 foundation
+    if (course.qualificationId) {
+      const foundationRows = getNqrByCode(course.qualificationId);
+      if (
+        foundationRows.length > 0 &&
+        foundationRows.every((r) => r.dataQualityStatus === "excluded_conflict")
+      ) {
+        continue;
+      }
+    }
     if (targetSectorId && course.sectorId && course.sectorId.toLowerCase() !== targetSectorId) {
       continue;
     }
@@ -699,12 +711,39 @@ export function filterVerifiedCoursesForOccupation(options: {
 }
 
 /**
+ * Deterministic non-PMKVY learning guidance derived strictly from identified skill gaps.
+ * Only shown separately when no suitable verified PMKVY course recommendation exists.
+ */
+export function buildGeneralLearningGuidanceFromGaps(
+  comparisonReport: ComparisonReport,
+): NonPmkvyGuidanceItem[] {
+  return comparisonReport.items
+    .filter(
+      (item) =>
+        item.status === "not_evidenced" ||
+        item.status === "partially_evidenced" ||
+        item.status === "needs_review",
+    )
+    .slice(0, 4)
+    .map((item) => ({
+      topic: (item.clusterLabel || item.requirementName).slice(0, 160),
+      relatedRequirementId: item.requirementId,
+      suggestion: item.nextStep.slice(0, 400),
+      label: "General non-PMKVY learning guidance (not an official PMKVY programme)" as const,
+    }));
+}
+
+/**
  * Converts deterministically shortlisted verified catalogue courses into a canonical
  * SearchResearchResult (SourceFactBundle) compatible with existing MARG schemas & UI.
  */
 export function buildResearchBundleFromCatalogueCourses(
   courses: CatalogueCourseRecord[],
   querySummary: string,
+  options?: {
+    selectedOccupationId?: string | null;
+    locationCentreCount?: number | null;
+  },
 ): SearchResearchResult {
   const sources: SourceRef[] = [];
   const records: SourceFactRecord[] = [];
@@ -799,11 +838,21 @@ export function buildResearchBundleFromCatalogueCourses(
       durationDiscrepancyNote: c.durationDiscrepancyNote ?? null,
       verificationBreakdown: {
         qualification: c.qualificationVerificationStatus,
+        occupationRelationship:
+          options?.selectedOccupationId &&
+          c.relatedOccupationIds.includes(options.selectedOccupationId)
+            ? "confirmed"
+            : "unconfirmed",
         pmkvyAssociation: c.pmkvyAssociationStatus,
         curriculum: c.curriculumVerificationStatus,
         eligibility: c.eligibilityVerificationStatus,
         duration: c.durationVerificationStatus,
         availability: c.availabilityVerificationStatus,
+        centreIdentified:
+          typeof options?.locationCentreCount === "number" && options.locationCentreCount > 0
+            ? "directory_listed_course_unconfirmed"
+            : "unavailable",
+        batchAvailability: "unavailable",
       },
       curriculumModules: c.curriculum.map((m) => ({
         title: m.title.slice(0, 200),

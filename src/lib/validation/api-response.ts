@@ -3,6 +3,20 @@ import { ZodError } from "zod";
 import { ConfigMissingError } from "@/lib/env";
 import { GeminiApiError } from "@/lib/ai/gemini-client";
 
+function sanitizeErrorMessage(raw: string, fallback: string): string {
+  const cleaned = raw
+    .replace(/mongodb(?:\+srv)?:\/\/[^\s"'`]+/gi, "[redacted-db-uri]")
+    .replace(/\b(?:AIza[0-9A-Za-z\-_]{20,}|sk-[0-9A-Za-z\-_]{16,})\b/g, "[redacted-key]")
+    .trim();
+  return cleaned || fallback;
+}
+
+export function isDatabaseError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  const name = err.name || "";
+  return name.startsWith("Mongo") || name.startsWith("Mongoose");
+}
+
 export function apiErrorResponse(err: unknown, fallbackMessage = "Internal server error") {
   if (err instanceof ConfigMissingError || err instanceof GeminiApiError) {
     return NextResponse.json(
@@ -29,7 +43,7 @@ export function apiErrorResponse(err: unknown, fallbackMessage = "Internal serve
       {
         error: {
           code: "REQUEST_FAILED",
-          message: err.message || fallbackMessage,
+          message: sanitizeErrorMessage(err.message || fallbackMessage, fallbackMessage),
         },
       },
       { status: 500 },

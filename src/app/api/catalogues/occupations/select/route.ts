@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getOrCreateSession } from "@/lib/auth/session";
 import { getOccupationById, occupationToTargetRequirements } from "@/lib/catalogues";
+import { getIndependentQualificationClaims } from "@/lib/catalogues/foundation";
 import { apiErrorResponse } from "@/lib/validation/api-response";
 
 const SelectOccupationSchema = z.object({
@@ -28,10 +29,15 @@ export async function POST(req: Request) {
     }
 
     const targetRequirements = occupationToTargetRequirements(occupation);
+    const foundationClaims = getIndependentQualificationClaims({
+      qpCode: occupation.QPCode,
+      nqrCode: occupation.qualificationCode,
+    });
 
     return NextResponse.json({
       occupation,
       targetRequirements,
+      foundationClaims,
       promptVersion: "catalogue-deterministic.v1",
     });
   } catch (err) {
