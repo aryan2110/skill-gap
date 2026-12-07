@@ -3,6 +3,7 @@ import { z } from "zod";
 const envSchema = z.object({
   GEMINI_API_KEY: z.string().trim().optional(),
   GEMINI_MODEL: z.string().trim().min(1).default("gemini-3.5-flash-lite"),
+  GEMINI_FALLBACK_MODEL: z.string().trim().optional(),
   GEMINI_SEARCH_MODE: z.enum(["off", "grounded"]).default("off"),
   OPENAI_API_KEY: z.string().trim().optional(),
   OPENAI_SEARCH_MODEL: z.string().trim().min(1).default("gpt-4o-mini"),
@@ -22,6 +23,7 @@ export function getServerEnv(): ServerEnv {
   return envSchema.parse({
     GEMINI_API_KEY: process.env.GEMINI_API_KEY,
     GEMINI_MODEL: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
+    GEMINI_FALLBACK_MODEL: process.env.GEMINI_FALLBACK_MODEL || undefined,
     GEMINI_SEARCH_MODE: process.env.GEMINI_SEARCH_MODE || "off",
     OPENAI_API_KEY: process.env.OPENAI_API_KEY,
     OPENAI_SEARCH_MODEL: process.env.OPENAI_SEARCH_MODEL || "gpt-4o-mini",
@@ -47,7 +49,12 @@ export class ConfigMissingError extends Error {
   }
 }
 
-export function requireGeminiConfig(): { apiKey: string; model: string; timeoutMs: number } {
+export function requireGeminiConfig(): {
+  apiKey: string;
+  model: string;
+  fallbackModel?: string;
+  timeoutMs: number;
+} {
   const env = getServerEnv();
   if (!env.GEMINI_API_KEY || env.GEMINI_API_KEY === "your_gemini_api_key_here") {
     throw new ConfigMissingError(
@@ -58,6 +65,7 @@ export function requireGeminiConfig(): { apiKey: string; model: string; timeoutM
   return {
     apiKey: env.GEMINI_API_KEY,
     model: env.GEMINI_MODEL,
+    fallbackModel: env.GEMINI_FALLBACK_MODEL,
     timeoutMs: env.AI_REQUEST_TIMEOUT_MS,
   };
 }

@@ -19,9 +19,13 @@ export function isDatabaseError(err: unknown): boolean {
 
 export function apiErrorResponse(err: unknown, fallbackMessage = "Internal server error") {
   if (err instanceof ConfigMissingError || err instanceof GeminiApiError) {
+    const headers: Record<string, string> = {};
+    if (err instanceof GeminiApiError && err.retryAfterSeconds && err.retryAfterSeconds > 0) {
+      headers["Retry-After"] = String(Math.ceil(err.retryAfterSeconds));
+    }
     return NextResponse.json(
       { error: { code: err.code, message: err.message } },
-      { status: err.statusCode },
+      { status: err.statusCode, headers },
     );
   }
 
