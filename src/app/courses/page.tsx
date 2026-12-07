@@ -27,6 +27,7 @@ import type {
   TargetRequirements,
 } from "@/lib/ai/schemas";
 import { AppSidebarShell } from "@/components/layout/app-sidebar-shell";
+import { QualificationCatalogueExplorer } from "@/components/courses/qualification-catalogue-explorer";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -970,6 +971,9 @@ function CoursesContent() {
             </div>
           </section>
         )}
+
+        {/* Audited Qualification & Crosswalk Catalogue Explorer (Phases 1 & 2) */}
+        <QualificationCatalogueExplorer />
       </div>
     </AppSidebarShell>
   );

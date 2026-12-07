@@ -34,6 +34,10 @@ import {
   type MatchedLocationType,
 } from "@/lib/catalogues/location-aliases";
 import { AppSidebarShell } from "@/components/layout/app-sidebar-shell";
+import {
+  AuditedDirectorySection,
+  type AuditedDirectoryPayload,
+} from "@/components/centres/audited-directory-section";
 import { PublicDiscoverySection } from "@/components/centres/public-discovery-section";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -75,6 +79,7 @@ interface CentreSearchApiResponse {
   mapReadyCentres: VerifiedTrainingCentreRecord[];
   districtAggregates: DistrictAggregateRow[];
   statewideAggregate: PunjabStatewideAggregate2026 | null;
+  auditedDirectory?: AuditedDirectoryPayload | null;
   officialPortalLinks: {
     skillIndiaDigitalCentres: string;
     msdeDistrictPdf2026: string;
@@ -188,6 +193,7 @@ function TrainingCentresContent() {
 
   const [searchResult, setSearchResult] = useState<CentreSearchApiResponse | null>(null);
   const [selectedCentreId, setSelectedCentreId] = useState<string | null>(null);
+  const [directoryFilterLoading, setDirectoryFilterLoading] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -439,6 +445,41 @@ function TrainingCentresContent() {
     }
   }
 
+  const handleAuditedDirectoryQuery = useCallback(
+    async (opts: { q?: string; partner?: string; page?: number }) => {
+      if (!searchResult?.auditedDirectory) return;
+      const loc = searchResult.auditedDirectory.location;
+      setDirectoryFilterLoading(true);
+      try {
+        const params = new URLSearchParams({
+          city: loc.requestedCity,
+          state: loc.canonicalState,
+          page: String(opts.page ?? 1),
+          pageSize: "20",
+        });
+        if (opts.q) params.set("q", opts.q);
+        if (opts.partner) params.set("partner", opts.partner);
+
+        const res = await fetch(`/api/centres/search?${params.toString()}`, {
+          cache: "no-store",
+        });
+        if (!res.ok) return;
+        const json = (await res.json()) as AuditedDirectoryPayload;
+        setSearchResult((prev) =>
+          prev
+            ? {
+                ...prev,
+                auditedDirectory: json,
+              }
+            : prev,
+        );
+      } finally {
+        setDirectoryFilterLoading(false);
+      }
+    },
+    [searchResult],
+  );
+
   const suggestedCitiesForSelectedState = useMemo(() => {
     if (!stateInput) return [];
     return suggestedCitiesByState[stateInput] ?? [];
@@ -478,8 +519,9 @@ function TrainingCentresContent() {
               Training Centres
             </h1>
             <p className="mt-2 text-sm text-[var(--marg-text-muted)]">
-              Location-scoped lookup across MARG&apos;s curated individual PMKK directory and
-              official MSDE district-level PMKVY 4.0 aggregates
+              Location-scoped lookup across MARG&apos;s audited PMKVY 4.0 training centre
+              directory (4,029 records), curated historical PMKK listings, and official MSDE
+              district-level aggregates
               {report?.targetRequirements?.targetTitle
                 ? ` · Target role: ${report.targetRequirements.targetTitle}`
                 : ""}
@@ -659,10 +701,39 @@ function TrainingCentresContent() {
 
             {/* Main Two-Column Results Layout */}
             <div className="grid gap-6 lg:grid-cols-12">
-              {/* Left Column: Section A (Individual Centres) + Section B (MSDE District Aggregates) */}
+              {/* Left Column: Audited PMKVY Directory + Historical PMKK + Public Discovery + MSDE Aggregates */}
               <div className="space-y-6 lg:col-span-7">
-                {/* SECTION A: Individual PMKK / Centre Listings */}
-                <section aria-label="Individual PMKK centre records" className="space-y-3">
+                {searchResult.auditedDirectory && (
+                  <AuditedDirectorySection
+                    key={`${searchResult.auditedDirectory.location.canonicalState}::${searchResult.auditedDirectory.location.requestedCity}`}
+                    directory={searchResult.auditedDirectory}
+                    loading={directoryFilterLoading}
+                    onSelectSuggestedDistrict={(district) => {
+                      setCityInput(district);
+                      executeLocationSearch(
+                        district,
+                        searchResult.auditedDirectory!.location.canonicalState,
+                        report?.id ?? null,
+                      );
+                    }}
+                    onFilterChange={({ q, partner }) => {
+                      handleAuditedDirectoryQuery({ q, partner, page: 1 });
+                    }}
+                    onPageChange={(nextPage) => {
+                      handleAuditedDirectoryQuery({
+                        q: searchResult.auditedDirectory?.filters.q ?? "",
+                        partner: searchResult.auditedDirectory?.filters.partner ?? "",
+                        page: nextPage,
+                      });
+                    }}
+                  />
+                )}
+
+                {/* SECTION A: Individual PMKK / Centre Listings (Rajya Sabha Historical) */}
+                <section
+                  aria-label="Individual PMKK centre records"
+                  className="space-y-3 border-t border-[var(--marg-border)] pt-5"
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h2 className="text-base font-semibold text-[var(--marg-text)]">

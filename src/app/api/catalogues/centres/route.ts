@@ -12,11 +12,37 @@ import {
   normalizeStateName,
   searchTrainingCentresByLocation,
 } from "@/lib/catalogues";
+import {
+  discoverAuditedCentres,
+  getAuditedDistrictsByState,
+} from "@/lib/catalogues/foundation";
 import { apiErrorResponse } from "@/lib/validation/api-response";
 
 const NO_STORE_HEADERS = {
   "Cache-Control": "no-store, max-age=0",
 };
+
+function mergeSuggestedCitiesByState(
+  base: Record<string, string[]>,
+): Record<string, string[]> {
+  const audited = getAuditedDistrictsByState();
+  const merged: Record<string, string[]> = {};
+  const allStates = new Set([...Object.keys(base), ...Object.keys(audited)]);
+  for (const state of allStates) {
+    const set = new Set<string>(base[state] ?? []);
+    for (const opt of audited[state] ?? []) {
+      set.add(opt.districtCanonical);
+    }
+    merged[state] = Array.from(set).sort((a, b) => a.localeCompare(b));
+  }
+  return merged;
+}
+
+function parsePositiveInt(raw: string | null, fallback: number): number {
+  if (!raw) return fallback;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
 
 export async function GET(req: Request) {
   try {
@@ -25,11 +51,17 @@ export async function GET(req: Request) {
     const rawCity = (searchParams.get("city") ?? "").trim();
     const rawState = (searchParams.get("state") ?? searchParams.get("stateOrUT") ?? "").trim();
     const reportId = (searchParams.get("reportId") ?? "").trim();
+    const partner = searchParams.get("partner")?.trim() || undefined;
+    const q = searchParams.get("q")?.trim() || undefined;
+    const page = parsePositiveInt(searchParams.get("page"), 1);
+    const pageSize = Math.min(50, parsePositiveInt(searchParams.get("pageSize"), 20));
 
     const directory = getTrainingCentreDirectory();
     const historicalSchemeStats2020 = getHistoricalSchemeStats2020();
     const stateWiseStats2025 = getStateWiseCentreStats2025();
-    const suggestedCitiesByState = getSuggestedLocationsByState();
+    const suggestedCitiesByState = mergeSuggestedCitiesByState(
+      getSuggestedLocationsByState(),
+    );
 
     // Metadata-only request (for city suggestions & collapsed archival stats — NEVER returns any Punjab centres)
     if (metaOnly && !rawCity && !rawState) {
@@ -114,6 +146,15 @@ export async function GET(req: Request) {
       stateOrUT: canonicalState,
     });
 
+    const auditedDirectory = discoverAuditedCentres({
+      city: rawCity,
+      state: canonicalState,
+      partner,
+      q,
+      page,
+      pageSize,
+    });
+
     return NextResponse.json(
       {
         searchLocation: scopedResult.searchLocation,
@@ -122,6 +163,7 @@ export async function GET(req: Request) {
         mapReadyCentres: scopedResult.mapReadyCentres,
         districtAggregates: scopedResult.districtAggregates,
         statewideAggregate: scopedResult.statewideAggregate,
+        auditedDirectory: auditedDirectory.ok ? auditedDirectory : null,
         officialPortalLinks: directory.officialPortalLinks,
         directoryCoverageNote: directory.availabilityNote,
         reportContext,
